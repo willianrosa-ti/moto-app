@@ -22,6 +22,9 @@ import ChatColegas from '../../components/ChatColegas';
 import EvitaTeclado from '../../components/EvitaTeclado';
 import { useRadio } from '../../components/RadioProvider';
 import PedidoDeRadio from '../../components/PedidoDeRadio';
+import RadarInicio from '../../components/RadarInicio';
+import FaixaRadioGeral from '../../components/FaixaRadioGeral';
+import IconeMoto from '../../components/IconeMoto';
 import { Botao, CANTOS, Folha, ItemMenu, Marca, fontes, moeda, texto, useWr } from '../../components/wr';
 
 const ficheiroBuzina = require('../../assets/sounds/buzina.mp3');
@@ -61,7 +64,7 @@ const solicitarPermissaoNotificacaoAndroid = async () => {
 
 export default function Radar() {
   useKeepAwake();
-  const { c, escuro } = useWr();
+  const { c } = useWr();
   const t = texto(c);
   const { essencial } = usePlano();
   const { retorno, cancelarRetorno } = useRadio();
@@ -73,13 +76,23 @@ export default function Radar() {
   // Corrida atribuída a este motorista (sempre direcionada pela agência; não existe lista de corridas abertas).
   const [corrida, setCorrida] = useState<any>(null);
   const [contagem, setContagem] = useState<Contagem>({ ativa: false, segundos: SEGUNDOS_CHAMADA, terminaEm: 0 });
-  const [concluida, setConcluida] = useState<{ valor: number } | null>(null);
+  // Recado rápido no rodapé (corrida finalizada, próxima da fila): some sozinho e não pede toque.
+  const [recado, setRecado] = useState('');
+  const recadoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dizer = (mensagem: string) => {
+    setRecado(mensagem);
+    if (recadoTimer.current) clearTimeout(recadoTimer.current);
+    recadoTimer.current = setTimeout(() => setRecado(''), 3500);
+  };
   const [menuAberto, setMenuAberto] = useState(false);
   const [confirmacao, setConfirmacao] = useState<Confirmacao>(null);
   const [aviso, setAviso] = useState<{ titulo: string; texto: string } | null>(null);
   const [alterandoEtapa, setAlterandoEtapa] = useState(false);
   const [qtdSuporte, setQtdSuporte] = useState(0);
-  const [temCorridaAoFinalizar, setTemCorridaAoFinalizar] = useState(false);
+  // Corridas que a agência deixou na fila deste motorista, para depois da atual.
+  const [qtdFila, setQtdFila] = useState(0);
+  const filaCarregadaRef = useRef(false);
+  const finalizandoRef = useRef(false);
   const [atualizacaoDisponivel, setAtualizacaoDisponivel] = useState(false);
   const [agencia, setAgencia] = useState('Agência');
   const [motorista, setMotorista] = useState({ nome: '', placa: '' });
@@ -203,9 +216,8 @@ export default function Radar() {
       if (resposta.status === 200) {
         const ativa = await resposta.json();
         if (ativa) {
-          setCorrida(ativa); corridaRef.current = ativa; setConcluida(null);
+          setCorrida(ativa); corridaRef.current = ativa;
           setStatusOnline(true); statusOnlineRef.current = true;
-          setTemCorridaAoFinalizar(ativa?.temCorridaAoFinalizar === true);
           // A contagem só apresenta a corrida antes do embarque; depois dele o app volta direto para o destino.
           if (opcoes.contagem && ativa.etapa !== 'Destino') iniciarContagem(opcoes.segundos || SEGUNDOS_CHAMADA);
           return true;
@@ -223,8 +235,11 @@ export default function Radar() {
     const fila: { id: number }[] = await res.json();
     const nova = fila.some(f => !filaConhecidaRef.current.has(f.id));
     filaConhecidaRef.current = new Set(fila.map(f => f.id));
-    setTemCorridaAoFinalizar(fila.length > 0);
+    setQtdFila(fila.length);
     if (nova && Platform.OS !== 'android') tocarBuzina();
+    // A fila que já existia ao abrir o app não é novidade.
+    if (nova && filaCarregadaRef.current && corridaRef.current) dizer('A agência colocou mais uma corrida na sua fila.');
+    filaCarregadaRef.current = true;
   };
   const sincronizarJornada = async () => {
     if (sincronizandoRef.current || estadoAppRef.current !== 'active' || comunicacaoRef.current) return;
@@ -435,10 +450,13 @@ export default function Radar() {
     conexao.onclose(() => { if (!encerrada) tentativa = setTimeout(conectar, 5000); });
     conexao.on('EtapaCorridaAtualizada', () => { verificarCorridaAtiva(); });
     conexao.on('CorridaAtribuida', (payload: any) => {
+      // Próxima da fila, ativada porque o motorista acabou de finalizar a anterior: segue direto para o embarque,
+      // sem a contagem (ela é só para a chamada que chega com o motorista livre).
+      if (finalizandoRef.current || filaConhecidaRef.current.has(Number(payload?.corridaId))) { consultarFila().catch(() => {}); return; }
       const segundos = Number(payload?.iniciarEmSegundos || SEGUNDOS_CHAMADA);
       prepararCorridaAtribuida(Number.isFinite(segundos) ? segundos : SEGUNDOS_CHAMADA);
     });
-    conexao.on('CorridaDirecionadaAguardando', () => { consultarFila().catch(() => {}); setTemCorridaAoFinalizar(true); });
+    conexao.on('CorridaDirecionadaAguardando', () => { consultarFila().catch(() => {}); });
     // Alertas e avisos da agência chegam por aqui e aparecem sobre qualquer tela (AvisoFlutuante).
     conexao.on('AvisoMotorista', emitirAvisoRecebido);
     conexao.on('RespostaSuporteRecebida', (payload: any) => {
@@ -496,7 +514,7 @@ export default function Radar() {
         try { mensagem = JSON.parse(textoErro).mensagem || mensagem; } catch { if (textoErro) mensagem = textoErro; }
         avisar('Disponibilidade', mensagem); return;
       }
-      setStatusOnline(novo); statusOnlineRef.current = novo; setCorrida(null); corridaRef.current = null; setConcluida(null);
+      setStatusOnline(novo); statusOnlineRef.current = novo; setCorrida(null); corridaRef.current = null;
       if (novo) {
         await enviarSinalDeVida();
         await motoristaFetch('/api/Corrida/retomar-fila', { method: 'POST' });
@@ -525,25 +543,34 @@ export default function Radar() {
     const atual = corridaRef.current;
     if (!atual || alterandoEtapa) return;
     setAlterandoEtapa(true);
+    finalizandoRef.current = true;
     try {
       const resposta = await motoristaFetch(`/api/Corrida/finalizar/${atual.id}`, { method: 'POST' });
       if (!resposta.ok) { avisar('Finalizar corrida', 'Não foi possível finalizar. Tente de novo.'); return; }
       const dados = await resposta.json().catch(() => ({}));
-      setTemCorridaAoFinalizar(false);
       if (dados.foraDoHorario) { setStatusOnline(false); statusOnlineRef.current = false; }
-      if (dados?.proximaCorridaAtivada) await verificarCorridaAtiva({ contagem: true });
-      else { setCorrida(null); corridaRef.current = null; setConcluida({ valor: Number(atual.valor) || 0 }); }
+      setContagem({ ativa: false, segundos: SEGUNDOS_CHAMADA, terminaEm: 0 });
+      // Havendo fila, a próxima corrida já começa (direto no embarque). Sem fila, o app volta para o início.
+      const emendou = !!dados?.proximaCorridaAtivada && await verificarCorridaAtiva();
+      if (emendou) {
+        const proxima = corridaRef.current;
+        dizer(`Corrida finalizada. Próxima da fila: ${proxima?.passageiro || 'corrida por áudio'}.`);
+      } else {
+        setCorrida(null); corridaRef.current = null;
+        dizer(`Corrida finalizada. ${moeda(Number(atual.valor) || 0)} somados aos ganhos de hoje.`);
+      }
+      consultarFila().catch(() => {});
       // Os ganhos do dia vêm do servidor: a corrida entra uma única vez.
       buscarGanhosDoDia();
     } catch { avisar('Sem conexão', 'Verifique a internet e tente de novo.'); }
-    finally { setAlterandoEtapa(false); }
+    finally { setAlterandoEtapa(false); setTimeout(() => { finalizandoRef.current = false; }, 4000); }
   };
 
   const noDestino = corrida?.etapa === 'Destino';
   const pedirConfirmacao = () => {
     if (!corrida) return;
     setConfirmacao(noDestino
-      ? { titulo: 'Finalizar corrida?', texto: `${moeda(corrida.valor)} entram nos ganhos de hoje.`, rotulo: 'Finalizar', acao: finalizar }
+      ? { titulo: 'Finalizar corrida?', texto: `${moeda(corrida.valor)} serão somados aos ganhos de hoje.${qtdFila > 0 ? ' A próxima corrida da fila começa em seguida.' : ''}`, rotulo: 'Finalizar', acao: finalizar }
       : { titulo: 'Confirmar embarque?', texto: 'O passageiro já embarcou?', rotulo: 'Confirmar', acao: embarcar });
   };
 
@@ -572,20 +599,21 @@ export default function Radar() {
           <Text style={[s.etapa, { color: c.suaveSobreEscuro }]}>{emChamada ? 'Chamada direcionada' : noDestino ? 'A caminho do destino' : 'Buscar passageiro'}</Text>
         </View>
         {emChamada
-          ? <View accessibilityLabel={`A corrida começa em ${contagem.segundos} segundos`} style={[s.relogio, { borderColor: c.roxo }]}><Text style={s.relogioTexto}>{contagem.segundos}s</Text></View>
-          : <Ionicons name="bicycle-outline" size={30} color={c.sobreEscuro} />}
+          ? <View accessibilityLabel={`A corrida começa em ${contagem.segundos} segundos`} style={s.relogio}><Text style={s.relogioTexto}>{contagem.segundos}s</Text></View>
+          : <IconeMoto tamanho={32} />}
       </View>
       <Text style={[s.valor, { color: c.sobreEscuro }]}>{moeda(corrida.valor)}</Text>
       <View style={s.linhaIcone}>
         <Ionicons name="person-outline" size={17} color={c.suaveSobreEscuro} />
         <Text style={[s.passageiro, { color: c.sobreEscuro }]} numberOfLines={1}>{corrida.passageiro || 'Passageiro não identificado'}</Text>
+        {qtdFila > 0 && <Text accessibilityLabel={qtdFila === 1 ? 'Mais uma corrida na fila' : `Mais ${qtdFila} corridas na fila`} style={s.fila}>+{qtdFila} na fila</Text>}
       </View>
     </View>
   );
 
   return (
     <SafeAreaView style={[s.tela, { backgroundColor: c.fundo }]} edges={['top', 'left', 'right', 'bottom']}>
-      <StatusBar backgroundColor={c.fundo} barStyle={escuro ? 'light-content' : 'dark-content'} />
+      <StatusBar backgroundColor={c.fundo} barStyle="dark-content" />
       <View style={[s.cabecalho, { borderBottomColor: c.linha }]}>
         <View style={s.entre}>
           <Marca />
@@ -595,7 +623,7 @@ export default function Radar() {
               trackColor={{ true: c.verde, false: '#adadb4' }} thumbColor="#ffffff" />
             <Pressable accessibilityRole="button" accessibilityLabel={avisos ? `Recursos, ${avisos} novidades` : 'Recursos'} hitSlop={10} onPress={() => setMenuAberto(true)} style={s.botaoMenu}>
               <Ionicons name="menu-outline" size={28} color={c.tinta} />
-              {avisos > 0 && <View style={[s.ponto, { backgroundColor: c.roxo, borderColor: c.fundo }]} />}
+              {avisos > 0 && <View style={[s.ponto, { backgroundColor: c.aviso, borderColor: c.fundo }]} />}
             </Pressable>
           </View>
         </View>
@@ -617,15 +645,19 @@ export default function Radar() {
                   </Pressable>
                 </View>
                 <Pressable accessibilityRole="button" accessibilityLabel={qtdSuporte ? `Avisos, ${qtdSuporte} respostas novas` : 'Avisos'} onPress={() => abrir('notificacoes')} style={s.linhaIcone} hitSlop={8}>
-                  <Ionicons name="notifications-outline" size={19} color={c.tinta} />
+                  <View>
+                    <Ionicons name="notifications-outline" size={19} color={c.tinta} />
+                    {/* Novidade não lida: bolinha vermelha no sino. */}
+                    {qtdSuporte > 0 && <View style={[s.pontoSino, { backgroundColor: c.aviso, borderColor: c.fundo }]} />}
+                  </View>
                   <Text style={[s.resumo, { color: c.tinta, fontFamily: fontes.forte }]}>Avisos</Text>
-                  {qtdSuporte > 0 && <View style={[s.contador, { backgroundColor: c.roxo }]}><Text style={s.contadorTexto}>{qtdSuporte}</Text></View>}
                 </Pressable>
               </>
             )}
           </View>
         )}
       </View>
+      <FaixaRadioGeral />
 
       {/* Conta só de comunicação: a tela principal é a lista de contatos e conversas. */}
       {comunicacao ? (
@@ -642,25 +674,28 @@ export default function Radar() {
               {cartaoCorrida}
               {corrida.audioId ? (
                 // Corrida por áudio: as instruções estão na gravação da agência (não é o rádio) e podem ser ouvidas de novo.
-                <View style={[s.bloco, { borderColor: c.linha }]}>
-                  <Text style={t.rotulo}>{noDestino ? 'Embarque confirmado · instruções da agência' : 'Instruções da agência'}</Text>
-                  <PlayerAudio audioId={corrida.audioId} duracaoMs={corrida.duracaoAudioMs} grande cor={c.roxo} />
-                  <Text style={t.pequeno}>Ouça quantas vezes precisar até finalizar a corrida.</Text>
+                <View style={s.audio}>
+                  <PlayerAudio audioId={corrida.audioId} duracaoMs={corrida.duracaoAudioMs} grande />
                 </View>
               ) : (
-                <View style={[s.bloco, { borderColor: c.linha }]}>
-                  <View style={s.parada}>
-                    <View style={[s.marcaParada, { borderColor: c.roxo }]} />
-                    <View style={{ flex: 1 }}>
-                      <View style={s.entre}><Text style={t.pequeno}>{noDestino ? 'Embarque confirmado' : 'Embarque'}</Text>{noDestino && <Ionicons name="checkmark" size={17} color={c.verde} />}</View>
-                      <Text style={[s.endereco, { color: noDestino ? c.suave : c.tinta }]}>{corrida.busca || 'Sem endereço'}</Text>
+                <>
+                  <View style={s.paradas}>
+                    <View style={s.parada}>
+                      <View style={s.trilho}>
+                        <View style={[s.marcaParada, { borderColor: noDestino ? c.verde : c.tinta }]} />
+                        {[0, 1, 2, 3, 4, 5].map(i => <View key={i} style={[s.pontilhado, { backgroundColor: c.borda }]} />)}
+                      </View>
+                      <View style={s.textoParada}>
+                        <View style={s.entre}><Text style={[s.rotuloParada, { color: c.suave }]}>{noDestino ? 'Embarque confirmado' : 'Embarque'}</Text>{noDestino && <Ionicons name="checkmark" size={17} color={c.suave} />}</View>
+                        <Text style={[s.endereco, { color: noDestino ? c.suave : c.tinta }]}>{corrida.busca || 'Sem endereço'}</Text>
+                      </View>
                     </View>
-                  </View>
-                  <View style={s.parada}>
-                    <View style={[s.marcaParada, { borderColor: c.tinta, backgroundColor: c.tinta, borderRadius: 3 }]} />
-                    <View style={{ flex: 1 }}>
-                      <Text style={t.pequeno}>Destino</Text>
-                      <Text style={[s.endereco, { color: c.tinta }]}>{corrida.destino || 'Sem endereço'}</Text>
+                    <View style={s.parada}>
+                      <View style={s.trilho}><View style={[s.marcaParada, s.marcaDestino, { borderColor: c.tinta, backgroundColor: c.tinta }]} /></View>
+                      <View style={s.textoParada}>
+                        <Text style={[s.rotuloParada, { color: c.suave }]}>Destino</Text>
+                        <Text style={[s.endereco, { color: c.tinta }]}>{corrida.destino || 'Sem endereço'}</Text>
+                      </View>
                     </View>
                   </View>
                   {emCorrida && !!endereco && (
@@ -669,9 +704,8 @@ export default function Radar() {
                       <Botao compacto titulo="Maps" icone="map-outline" rotulo={`Abrir ${noDestino ? 'o destino' : 'o embarque'} no Google Maps`} onPress={() => abrirNavegacao('maps')} estilo={s.metade} />
                     </View>
                   )}
-                </View>
+                </>
               )}
-              {temCorridaAoFinalizar && emCorrida && <Text style={[t.pequeno, { textAlign: 'center' }]}>A agência já deixou outra corrida para você ao finalizar esta.</Text>}
               <View style={s.acoes}>
                 <PedidoDeRadio />
                 {emChamada
@@ -681,21 +715,16 @@ export default function Radar() {
             </View>
           ) : (
             <View style={s.espera}>
-              <View style={[s.orbita, { backgroundColor: c.escuro }]}>
-                <View style={[s.orbitaMeio, { borderColor: c.roxo }]}>
-                  <Ionicons name={concluida ? 'checkmark' : online ? 'bicycle-outline' : 'remove-circle-outline'} size={54} color="#fff" />
-                </View>
-              </View>
+              <RadarInicio ativo={online} />
               <View style={s.esperaTextos}>
-                <Text accessibilityRole="header" style={[t.h1, { textAlign: 'center' }]}>
-                  {!statusCarregado ? 'Carregando…' : !online ? 'Você está offline' : concluida ? 'Corrida concluída' : essencial ? 'Monitoramento ativo' : 'Aguardando a agência'}
+                <Text accessibilityRole="header" style={[t.h1, s.tituloEspera]}>
+                  {!statusCarregado ? 'Carregando…' : !online ? 'Você está offline' : essencial ? 'Monitoramento ativo' : 'Aguardando a agência'}
                 </Text>
                 <Text style={[t.p, { textAlign: 'center' }]}>
-                  {!online ? 'Localização pausada' : concluida ? `${moeda(concluida.valor)} em ganhos` : [agencia, motorista.placa].filter(Boolean).join(' • ')}
+                  {!online ? 'Localização pausada' : [agencia, motorista.placa].filter(Boolean).join(' • ')}
                 </Text>
               </View>
-              {statusCarregado && (online ? <PedidoDeRadio /> : <Botao tipo="escuro" titulo="Ficar online" onPress={alternarStatus} estilo={s.largo} />)}
-              {online && !!concluida && <Botao titulo="Voltar ao início" onPress={() => setConcluida(null)} estilo={s.largo} />}
+              {statusCarregado && (online ? <PedidoDeRadio destaque /> : <Botao tipo="escuro" titulo="Ficar online" onPress={alternarStatus} estilo={s.largo} />)}
             </View>
           )}
         </ScrollView>
@@ -707,7 +736,7 @@ export default function Radar() {
           <View style={[s.itemOcupado, { borderBottomColor: c.linha }]}>
             <Ionicons name="hand-left-outline" size={21} color={c.tinta} />
             <Text style={[s.textoOcupado, { color: c.tinta }]}>Ocupado</Text>
-            <Switch value={ocupado} disabled={salvandoOcupado} onValueChange={alternarOcupado} trackColor={{ true: c.roxo }} accessibilityLabel="Ficar ocupado no rádio" />
+            <Switch value={ocupado} disabled={salvandoOcupado} onValueChange={alternarOcupado} trackColor={{ true: c.verde, false: c.borda }} thumbColor="#ffffff" accessibilityLabel="Ficar ocupado no rádio" />
           </View>
         ) : online && <View style={{ marginBottom: 4 }}><PedidoDeRadio /></View>}
         {!essencial && !comunicacao && <ItemMenu icone="wallet-outline" titulo="Financeiro" onPress={() => abrir('financeiro')} />}
@@ -727,6 +756,11 @@ export default function Radar() {
         <Text style={t.p}>{aviso?.texto}</Text>
         <Botao tipo="escuro" titulo="Entendi" onPress={() => setAviso(null)} />
       </Folha>
+      {!!recado && (
+        <View pointerEvents="none" style={s.recadoArea}>
+          <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={s.recado}>{recado}</Text>
+        </View>
+      )}
     </SafeAreaView>
   );
 }
@@ -739,31 +773,39 @@ const s = StyleSheet.create({
   rotuloOnline: { fontFamily: fontes.forte, fontSize: 15 },
   botaoMenu: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', marginRight: -8 },
   ponto: { position: 'absolute', top: 8, right: 6, width: 11, height: 11, borderRadius: 6, borderWidth: 2 },
+  pontoSino: { position: 'absolute', top: -3, right: -4, width: 10, height: 10, borderRadius: 5, borderWidth: 2 },
   linhaIcone: { flexDirection: 'row', alignItems: 'center', gap: 7, flexShrink: 1 },
   resumo: { fontFamily: fontes.medio, fontSize: 15 },
-  contador: { minWidth: 20, height: 20, borderRadius: 10, paddingHorizontal: 5, alignItems: 'center', justifyContent: 'center' },
-  contadorTexto: { color: '#fff', fontFamily: fontes.negrito, fontSize: 12 },
   faixa: { fontFamily: fontes.texto, fontSize: 12, paddingVertical: 8, paddingHorizontal: 14, textAlign: 'center' },
   conteudo: { flexGrow: 1, padding: 20, paddingBottom: 28 },
-  espera: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 22, paddingVertical: 12 },
-  orbita: { width: 190, height: 190, borderRadius: 95, alignItems: 'center', justifyContent: 'center' },
-  orbitaMeio: { width: 124, height: 124, borderRadius: 62, borderWidth: 2, alignItems: 'center', justifyContent: 'center' },
-  esperaTextos: { gap: 6, alignItems: 'center' },
+  espera: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 26, paddingVertical: 12 },
+  esperaTextos: { gap: 7, alignItems: 'center' },
+  tituloEspera: { fontSize: 27, lineHeight: 30, textAlign: 'center' },
   largo: { alignSelf: 'stretch' },
   corrida: { flex: 1, gap: 14 },
-  bilhete: { padding: 20, gap: 8 },
-  etapa: { fontFamily: fontes.medio, fontSize: 15 },
-  relogio: { width: 58, height: 58, borderRadius: 29, borderWidth: 3, alignItems: 'center', justifyContent: 'center' },
+  bilhete: { paddingHorizontal: 22, paddingTop: 20, paddingBottom: 21, gap: 10 },
+  etapa: { fontFamily: fontes.medio, fontSize: 16 },
+  relogio: { width: 58, height: 58, borderRadius: 29, borderWidth: 3, borderColor: '#ffffff', alignItems: 'center', justifyContent: 'center' },
+  fila: { marginLeft: 'auto', borderWidth: 1, borderColor: 'rgba(255,255,255,0.45)', borderRadius: 30, paddingHorizontal: 10, paddingVertical: 3, color: '#ffffff', fontFamily: fontes.forte, fontSize: 12, overflow: 'hidden' },
   relogioTexto: { color: '#fff', fontFamily: fontes.negrito, fontSize: 18, fontVariant: ['tabular-nums'] },
   valor: { fontFamily: fontes.titulo, fontSize: 44, letterSpacing: -1, lineHeight: 48 },
   passageiro: { fontFamily: fontes.medio, fontSize: 17, flexShrink: 1 },
-  bloco: { borderWidth: 1, borderRadius: 12, padding: 16, gap: 14 },
-  parada: { flexDirection: 'row', gap: 12 },
-  marcaParada: { width: 14, height: 14, borderRadius: 7, borderWidth: 3, marginTop: 4 },
-  endereco: { fontFamily: fontes.forte, fontSize: 17, lineHeight: 23 },
+  audio: { paddingVertical: 10, paddingHorizontal: 2 },
+  paradas: { marginHorizontal: 4, marginVertical: 3 },
+  parada: { flexDirection: 'row', gap: 14 },
+  // Trilho da esquerda: o marcador de cada parada e a linha pontilhada que liga o embarque ao destino.
+  trilho: { width: 16, alignItems: 'center', gap: 3, paddingTop: 3 },
+  marcaParada: { width: 16, height: 16, borderRadius: 8, borderWidth: 4, backgroundColor: '#ffffff', marginBottom: 2 },
+  marcaDestino: { borderRadius: 4 },
+  pontilhado: { width: 2, height: 2, borderRadius: 1 },
+  textoParada: { flex: 1, paddingBottom: 16 },
+  rotuloParada: { fontFamily: fontes.texto, fontSize: 14 },
+  endereco: { fontFamily: fontes.forte, fontSize: 17, lineHeight: 23, marginTop: 4 },
   navegacao: { flexDirection: 'row', gap: 10 },
   metade: { flex: 1 },
   acoes: { gap: 10, marginTop: 'auto' },
+  recadoArea: { position: 'absolute', left: 16, right: 16, bottom: '10%', alignItems: 'center' },
+  recado: { backgroundColor: '#14141a', color: '#ffffff', fontFamily: fontes.medio, fontSize: 15, lineHeight: 21, textAlign: 'center', paddingVertical: 11, paddingHorizontal: 16, borderRadius: 10, overflow: 'hidden', maxWidth: 420 },
   itemOcupado: { minHeight: 54, flexDirection: 'row', alignItems: 'center', gap: 12, borderBottomWidth: 1 },
   textoOcupado: { flex: 1, fontFamily: fontes.medio, fontSize: 16 },
 });

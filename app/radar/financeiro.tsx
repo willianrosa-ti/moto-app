@@ -54,7 +54,7 @@ export default function FinanceiroMotorista() {
           <Pressable accessibilityRole="button" accessibilityLabel="Próximo mês" hitSlop={12} onPress={() => setMes(m => (m + 1) % 12)}><Ionicons name="chevron-forward" size={24} color={c.tinta} /></Pressable>
         </View>
       )}
-      {!dados ? <ActivityIndicator color={c.roxo} style={{ marginTop: 40 }} /> : dados.erro ? <Text accessibilityRole="alert" style={[t.p, { textAlign: 'center' }]}>Não foi possível carregar o financeiro. Verifique a internet.</Text> : (
+      {!dados ? <ActivityIndicator color={c.tinta} style={{ marginTop: 40 }} /> : dados.erro ? <Text accessibilityRole="alert" style={[t.p, { textAlign: 'center' }]}>Não foi possível carregar o financeiro. Verifique a internet.</Text> : (
         <>
           <View style={[s.caixa, CANTOS, { backgroundColor: c.escuro }]}>
             <Text style={[s.caixaRotulo, { color: c.suaveSobreEscuro }]}>Ganhos no período</Text>
@@ -68,8 +68,8 @@ export default function FinanceiroMotorista() {
               {dados.horarios.map(h => (
                 <View key={h.hora} style={s.barra} accessibilityLabel={`${h.hora}: ${moeda(h.valor)} em ${h.corridas} corridas`}>
                   <Text style={[s.valorBarra, { color: c.tinta }]}>{Math.round(h.valor)}</Text>
-                  <View style={[s.coluna, { height: `${Math.max(6, (h.valor / maior) * 100)}%`, backgroundColor: h.valor === maior ? c.roxo : c.tinta }]} />
-                  <Text style={[s.horaBarra, { color: c.suave }]}>{h.hora}</Text>
+                  <View style={[s.coluna, { height: `${Math.max(6, (h.valor / maior) * 100)}%`, backgroundColor: h.valor === maior ? c.tinta : '#29292c' }]} />
+                  <Text style={[s.horaBarra, { color: c.suave }]}>{horaCurta(h.hora)}</Text>
                 </View>
               ))}
             </View>
@@ -78,6 +78,12 @@ export default function FinanceiroMotorista() {
       )}
     </TelaInterna>
   );
+}
+
+// "07:00" vira "7h", como na prévia; o que não for hora cheia fica como veio.
+function horaCurta(hora: string) {
+  const partes = /^(\d{1,2}):00$/.exec(String(hora));
+  return partes ? `${Number(partes[1])}h` : hora;
 }
 
 const s = StyleSheet.create({

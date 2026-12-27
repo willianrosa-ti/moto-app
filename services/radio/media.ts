@@ -28,6 +28,8 @@ async function permitirMicrofone() {
 }
 
 export const radioMedia: MidiaRadio = {
+  // A voz do rádio para todos sai pelo rádio nativo (inclusive com a tela apagada): a tela não precisa tocar.
+  nativo: radioNativoDisponivel,
   async abrir() {
     if (!nativo) throw new Error('Rádio indisponível nesta versão do app. Atualize o app.');
     liberar ??= reservarMicrofone('radio');

@@ -103,7 +103,7 @@ export default function NotificacoesAgencia() {
       {!!confirmacao && <Text accessibilityLiveRegion="polite" style={[s.confirmacao, { backgroundColor: c.verdeClaro, color: c.verde }]}>{confirmacao}</Text>}
       {!!erro && <Text accessibilityRole="alert" style={[t.pequeno, { color: c.vermelho, fontFamily: fontes.forte }]}>{erro}</Text>}
       {atualizacao.disponivel && (
-        <View style={[s.cartao, { borderColor: c.roxo }]}>
+        <View style={[s.caixa, { borderColor: c.tinta }]}>
           <Text style={t.rotulo}>Nova versão do app{atualizacao.dados?.versao ? ` · ${atualizacao.dados.versao}` : ''}</Text>
           {!!atualizacao.dados?.changelog && <Text style={t.pequeno}>{atualizacao.dados.changelog}</Text>}
           <Botao tipo="escuro" titulo={atualizando ? 'Atualizando…' : 'Atualizar o app'} desabilitado={atualizando} onPress={atualizarApp} />
@@ -112,8 +112,8 @@ export default function NotificacoesAgencia() {
 
       <Text accessibilityRole="header" style={t.h2}>Avisos da agência</Text>
       <Text style={t.pequeno}>Os textos da agência ficam disponíveis por 24 horas.</Text>
-      {carregando && !validos.length ? <ActivityIndicator color={c.roxo} /> : validos.length === 0 ? <Text style={[t.p, s.vazio]}>Sem avisos nas últimas 24 horas.</Text> : validos.map(aviso => (
-        <View key={aviso.id} style={[s.cartao, { borderColor: c.linha }]}>
+      {carregando && !validos.length ? <ActivityIndicator color={c.tinta} /> : validos.length === 0 ? <Text style={[t.p, s.vazio]}>Sem avisos nas últimas 24 horas.</Text> : validos.map(aviso => (
+        <View key={aviso.id} style={[s.item, { borderBottomColor: c.linha }]}>
           <Text style={t.pequeno}>{hora(aviso.criadoEm, true)} • {aviso.nomeAgencia || agencia}</Text>
           <Text style={[s.textoAviso, { color: c.tinta }]} selectable>{aviso.texto}</Text>
           <Botao tipo="texto" titulo="Responder ao suporte" onPress={() => { setEscrevendo({ aviso }); setMensagem(''); setErroEnvio(''); }} estilo={s.aEsquerda} />
@@ -123,12 +123,12 @@ export default function NotificacoesAgencia() {
       <Text accessibilityRole="header" style={[t.h2, { marginTop: 10 }]}>Suporte</Text>
       <Botao titulo="Escrever ao suporte" icone="create-outline" onPress={() => { setEscrevendo({}); setMensagem(''); setErroEnvio(''); }} />
       {chamados.map(item => (
-        <View key={item.id} style={[s.cartao, { borderColor: c.linha }]}>
-          <Text style={[s.textoAviso, { color: c.tinta }]}>{item.descricao || item.tipoProblema}</Text>
+        <View key={item.id} style={[s.item, { borderBottomColor: c.linha }]}>
+          <Text style={[s.textoAviso, { color: c.tinta, fontFamily: fontes.forte }]}>{item.descricao || item.tipoProblema}</Text>
           <Text style={t.pequeno}>{hora(item.dataEnvio)}</Text>
           {item.respostaAgencia
             ? respostaValida(item)
-              ? <View style={[s.resposta, { borderLeftColor: c.roxo }]}><Text style={t.pequeno}>Resposta da agência{item.dataResposta ? ` • ${hora(item.dataResposta)}` : ''}</Text><Text style={[t.p, { color: c.tinta }]} selectable>{item.respostaAgencia}</Text></View>
+              ? <View style={[s.resposta, { borderLeftColor: c.tinta }]}><Text style={t.pequeno}>Resposta da agência{item.dataResposta ? ` • ${hora(item.dataResposta)}` : ''}</Text><Text style={[t.p, { color: c.tinta }]} selectable>{item.respostaAgencia}</Text></View>
               : <Text style={t.pequeno}>Resposta expirada</Text>
             : <Text style={t.pequeno}>Enviado à agência</Text>}
         </View>
@@ -150,7 +150,8 @@ export default function NotificacoesAgencia() {
 const s = StyleSheet.create({
   recarregar: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   confirmacao: { fontFamily: fontes.forte, fontSize: 14, padding: 12, borderRadius: 10, textAlign: 'center' },
-  cartao: { borderWidth: 1, borderRadius: 12, padding: 16, gap: 8 },
+  caixa: { borderWidth: 1, borderRadius: 12, padding: 16, gap: 8 },
+  item: { borderBottomWidth: 1, paddingBottom: 14, gap: 6 },
   textoAviso: { fontFamily: fontes.medio, fontSize: 16, lineHeight: 23 },
   resposta: { borderLeftWidth: 3, paddingLeft: 12, gap: 4, marginTop: 4 },
   vazio: { textAlign: 'center', paddingVertical: 18 },

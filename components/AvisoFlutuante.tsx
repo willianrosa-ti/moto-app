@@ -96,7 +96,7 @@ export default function AvisoFlutuante() {
       <View style={[s.fundo, { backgroundColor: c.veu }]}>
         <View style={[s.cartao, CANTOS, { backgroundColor: c.painel }]} accessibilityRole="alert" accessibilityViewIsModal>
           <Text accessibilityRole="header" style={[s.titulo, { color: c.tinta }]}>Alerta da agência</Text>
-          <View style={[s.icone, { backgroundColor: c.roxoClaro }]}><Ionicons name="notifications-outline" size={34} color={c.roxo} /></View>
+          <Ionicons name="notifications-outline" size={40} color={c.vermelho} />
           <ScrollView style={s.rolagem} contentContainerStyle={s.rolagemConteudo}>
             <Text style={[s.texto, { color: c.tinta }]} selectable>{atual.texto}</Text>
           </ScrollView>
@@ -118,7 +118,6 @@ const s = StyleSheet.create({
   fundo: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 14 },
   cartao: { width: '100%', maxWidth: 440, paddingHorizontal: 22, paddingTop: 20, paddingBottom: 22, alignItems: 'center', gap: 12 },
   titulo: { alignSelf: 'stretch', fontFamily: fontes.titulo, fontSize: 23, letterSpacing: -0.4 },
-  icone: { width: 68, height: 68, borderRadius: 34, alignItems: 'center', justifyContent: 'center' },
   rolagem: { maxHeight: 300, alignSelf: 'stretch' },
   rolagemConteudo: { paddingVertical: 2 },
   texto: { fontFamily: fontes.negrito, fontSize: 19, lineHeight: 26, textAlign: 'center' },

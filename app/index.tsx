@@ -5,7 +5,7 @@ import {
   Text,
   View,
   TextInput,
-  TouchableOpacity,
+  Pressable,
   Alert,
   ActivityIndicator,
   StatusBar,
@@ -18,29 +18,10 @@ import { guardarPlano } from '../services/plano';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import IconeMoto from '../components/IconeMoto';
+import { Marca, fontes } from '../components/wr';
 
 const API_BASE = 'https://motoapp-bwadauh0dbcqbubb.centralus-01.azurewebsites.net';
-
-// ==========================================
-// LOGO MIL-LIN USADA NO LOGIN E CARREGAMENTO
-// ==========================================
-const SimboloMilLin = ({ escuro = false }: { escuro?: boolean }) => (
-  <View style={milLinStyles.containerLogo}>
-    <View
-      style={[
-        milLinStyles.notebookTela,
-        escuro ? milLinStyles.logoEscura : milLinStyles.logoClara,
-      ]}
-    />
-
-    <View
-      style={[
-        milLinStyles.notebookBase,
-        escuro ? milLinStyles.logoEscura : milLinStyles.logoClara,
-      ]}
-    />
-  </View>
-);
 
 export default function LoginMotorista() {
   const router = useRouter();
@@ -166,331 +147,140 @@ export default function LoginMotorista() {
     }
   };
 
-  // ==========================================
-  // TELA DE CARREGAMENTO MIL-LIN
-  // ==========================================
+  // Entrando: a marca sobre o preto, como a abertura da tela de acesso.
   if (processandoAcesso) {
     return (
-      <SafeAreaView
-        style={milLinStyles.telaCarregamento}
-        edges={['top', 'left', 'right', 'bottom']}
-      >
-        <StatusBar backgroundColor="#1f2937" barStyle="light-content" />
-
-        <Text style={milLinStyles.tituloMilLinBranco}>M I L - L I N</Text>
-
-        <SimboloMilLin />
-
-        <Text style={milLinStyles.textoCarregando}>C A R R E G A N D O...</Text>
+      <SafeAreaView style={styles.carregamento} edges={['top', 'left', 'right', 'bottom']}>
+        <StatusBar backgroundColor="#0e0e10" barStyle="light-content" />
+        <Marca tamanho={34} cor="#ffffff" />
+        <IconeMoto tamanho={82} />
+        <ActivityIndicator color="#ffffff" />
+        <Text style={styles.textoCarregamento}>Entrando…</Text>
       </SafeAreaView>
     );
   }
 
-  // ==========================================
-  // LOGIN NEUTRO DA MIL-LIN
-  // ==========================================
+  // Acesso do motorista no padrão WR: a abertura preta com a marca e a moto, e o formulário claro logo abaixo.
   return (
-    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right', 'bottom']}>
+    <SafeAreaView style={styles.tela} edges={['left', 'right', 'bottom']}>
+      <StatusBar backgroundColor="#0e0e10" barStyle="light-content" />
       {/* O teclado empurra o formulário para cima; a rolagem mantém o campo em uso visível em telas pequenas. */}
-      <KeyboardAvoidingView
-        style={styles.container}
-        behavior={Platform.OS === 'web' ? undefined : 'padding'}
-      >
-      <StatusBar backgroundColor="#1f2937" barStyle="light-content" />
-
-      <ScrollView contentContainerStyle={styles.rolagem} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-      <View style={styles.card}>
-        <View style={styles.header}>
-          <Text style={styles.milLinName}>M I L - L I N</Text>
-
-          <View style={styles.logoArea}>
-            <SimboloMilLin />
-          </View>
-          <Text style={styles.agencySubtitle}>Área do Mototaxista</Text>
-        </View>
-
-        <View style={styles.form}>
-          <View style={styles.inputGroup}>
-            <Text style={styles.inputLabel}>Seu telefone</Text>
-            <TextInput
-              style={styles.inputField}
-              placeholder="(00) 00000-0000"
-              placeholderTextColor="#9ca3af"
-              value={telefone}
-              onChangeText={setTelefone}
-              keyboardType="phone-pad"
-              autoCapitalize="none"
-              returnKeyType="next"
-              onSubmitEditing={() => placaRef.current?.focus()}
-            />
+      <KeyboardAvoidingView style={styles.tela} behavior={Platform.OS === 'web' ? undefined : 'padding'}>
+        <ScrollView contentContainerStyle={styles.rolagem} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+          <View style={styles.abertura}>
+            <SafeAreaView edges={['top']} style={styles.aberturaLinha}>
+              <Marca tamanho={32} cor="#ffffff" />
+              <IconeMoto tamanho={82} />
+            </SafeAreaView>
           </View>
 
-          <View style={styles.inputGroup}>
-            <Text style={styles.inputLabel}>Placa da moto</Text>
-            <TextInput
-              style={styles.inputField}
-              placeholder="ABC-1234"
-              placeholderTextColor="#9ca3af"
-              value={placa}
-              ref={placaRef}
-              onChangeText={(texto) => setPlaca(texto.toUpperCase())}
-              autoCapitalize="characters"
-              returnKeyType="next"
-              onSubmitEditing={() => senhaRef.current?.focus()}
-            />
+          <View style={styles.formulario}>
+            <Text accessibilityRole="header" style={styles.titulo}>Área do motorista</Text>
+
+            <View style={styles.campo}>
+              <Text style={styles.rotulo}>Telefone</Text>
+              <TextInput
+                accessibilityLabel="Telefone"
+                style={styles.entrada}
+                placeholder="(00) 00000-0000"
+                placeholderTextColor="#696971"
+                value={telefone}
+                onChangeText={setTelefone}
+                keyboardType="phone-pad"
+                autoCapitalize="none"
+                returnKeyType="next"
+                onSubmitEditing={() => placaRef.current?.focus()}
+              />
+            </View>
+
+            <View style={styles.campo}>
+              <Text style={styles.rotulo}>Placa da moto</Text>
+              <TextInput
+                accessibilityLabel="Placa da moto"
+                style={styles.entrada}
+                placeholder="ABC-1234"
+                placeholderTextColor="#696971"
+                value={placa}
+                ref={placaRef}
+                onChangeText={(texto) => setPlaca(texto.toUpperCase())}
+                autoCapitalize="characters"
+                returnKeyType="next"
+                onSubmitEditing={() => senhaRef.current?.focus()}
+              />
+            </View>
+
+            <View style={styles.campo}>
+              <Text style={styles.rotulo}>Senha</Text>
+              <TextInput
+                accessibilityLabel="Senha"
+                style={styles.entrada}
+                placeholder="Digite sua senha"
+                placeholderTextColor="#696971"
+                value={senha}
+                ref={senhaRef}
+                onChangeText={setSenha}
+                secureTextEntry
+                returnKeyType="go"
+                onSubmitEditing={handleLogin}
+              />
+            </View>
+
+            <Pressable
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: manterConectado }}
+              hitSlop={8}
+              style={styles.manter}
+              onPress={() => setManterConectado(!manterConectado)}
+            >
+              <View style={[styles.caixa, manterConectado && styles.caixaMarcada]}>
+                {manterConectado && <Ionicons name="checkmark" size={15} color="#ffffff" />}
+              </View>
+              <Text style={styles.textoManter}>Manter conectado</Text>
+            </Pressable>
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Entrar"
+              accessibilityState={{ disabled: carregando }}
+              style={({ pressed }) => [styles.entrar, (pressed || carregando) && { opacity: 0.6 }]}
+              onPress={handleLogin}
+              disabled={carregando}
+            >
+              {carregando ? <ActivityIndicator color="#ffffff" /> : (
+                <>
+                  <Text style={styles.textoEntrar}>Entrar</Text>
+                  <Ionicons name="arrow-forward" size={19} color="#ffffff" />
+                </>
+              )}
+            </Pressable>
+
+            <Text style={styles.rodape}>Sistema conectado à sua agência</Text>
           </View>
-
-          <View style={styles.inputGroup}>
-            <Text style={styles.inputLabel}>Senha</Text>
-            <TextInput
-              style={styles.inputField}
-              placeholder="Digite sua senha"
-              placeholderTextColor="#9ca3af"
-              value={senha}
-              ref={senhaRef}
-              onChangeText={setSenha}
-              secureTextEntry
-              returnKeyType="go"
-              onSubmitEditing={handleLogin}
-            />
-          </View>
-
-          <TouchableOpacity
-            style={styles.caixaLembrarMe}
-            activeOpacity={0.7}
-            onPress={() => setManterConectado(!manterConectado)}
-          >
-            <Ionicons
-              name={manterConectado ? 'checkbox' : 'square-outline'}
-              size={24}
-              color="#ffffff"
-            />
-            <Text style={styles.textoLembrarMe}>Manter-me conectado</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[styles.button, carregando && styles.buttonDisabled]}
-            onPress={handleLogin}
-            disabled={carregando}
-          >
-            {carregando ? (
-              <ActivityIndicator color="#1f2937" />
-            ) : (
-              <Text style={styles.buttonText}>ENTRAR</Text>
-            )}
-          </TouchableOpacity>
-        </View>
-
-        <Text style={styles.rodape}>Sistema conectado à sua agência</Text>
-      </View>
-      </ScrollView>
+        </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }
 
-// ==========================================
-// ESTILOS DA TELA DE LOGIN
-// ==========================================
 const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: '#1f2937',
-  },
-
-  container: {
-    flex: 1,
-    backgroundColor: '#1f2937',
-  },
-
-  rolagem: {
-    flexGrow: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 24,
-    paddingVertical: 20,
-  },
-
-  card: {
-    width: '100%',
-    maxWidth: 340,
-    paddingVertical: 10,
-    alignItems: 'center',
-  },
-
-  header: {
-    alignItems: 'center',
-    marginBottom: 28,
-  },
-
-  logoArea: {
-    width: 104,
-    height: 82,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 18,
-  },
-
-  milLinName: {
-    fontSize: 36,
-    fontWeight: '900',
-    color: '#ffffff',
-    letterSpacing: 2,
-    marginBottom: 28,
-  },
-
-  agencySubtitle: {
-    fontSize: 11,
-    color: '#e5e7eb',
-    textTransform: 'uppercase',
-    letterSpacing: 3,
-    fontWeight: '700',
-  },
-
-  form: {
-    width: '100%',
-  },
-
-  inputGroup: {
-    width: '100%',
-    marginBottom: 18,
-    position: 'relative',
-  },
-
-  inputLabel: {
-    position: 'absolute',
-    top: -10,
-    left: 12,
-    backgroundColor: '#1f2937',
-    paddingHorizontal: 6,
-    fontSize: 12,
-    fontWeight: 'bold',
-    color: '#e5e7eb',
-    zIndex: 1,
-  },
-
-  inputField: {
-    width: '100%',
-    borderWidth: 2,
-    borderColor: 'rgba(255,255,255,0.42)',
-    borderRadius: 10,
-    paddingVertical: 12,
-    paddingHorizontal: 16,
-    fontSize: 16,
-    color: '#ffffff',
-    backgroundColor: 'rgba(255,255,255,0.08)',
-  },
-
-  caixaLembrarMe: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: 20,
-    marginTop: -5,
-  },
-
-  textoLembrarMe: {
-    marginLeft: 8,
-    fontSize: 14,
-    color: '#e5e7eb',
-    fontWeight: 'bold',
-  },
-
-  button: {
-    backgroundColor: '#ffffff',
-    width: '100%',
-    paddingVertical: 14,
-    borderRadius: 10,
-    alignItems: 'center',
-    marginTop: 10,
-  },
-
-  buttonDisabled: {
-    opacity: 0.75,
-  },
-
-  buttonText: {
-    color: '#1f2937',
-    fontSize: 16,
-    fontWeight: '900',
-    letterSpacing: 3,
-  },
-
-  rodape: {
-    marginTop: 22,
-    fontSize: 11,
-    color: '#e5e7eb',
-    fontWeight: '600',
-    textTransform: 'uppercase',
-    letterSpacing: 2,
-  },
-});
-
-// ==========================================
-// ESTILOS DA LOGO E CARREGAMENTO MIL-LIN
-// ==========================================
-const milLinStyles = StyleSheet.create({
-  telaCarregamento: {
-    flex: 1,
-    backgroundColor: '#1f2937', 
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  tituloMilLinBranco: {
-    fontSize: 36,
-    fontWeight: 'bold',
-    color: '#ffffff', 
-    letterSpacing: 2,
-    marginBottom: 20, 
-  },
-  textoCarregando: {
-    fontSize: 10,
-    fontWeight: 'bold',
-    color: '#e8f5e9', 
-    letterSpacing: 3, 
-    marginTop: 280, 
-  },
-  containerLogo: {
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  notebookTela: {
-    width: 100,
-    height: 50,
-    backgroundColor: 'white',
-    borderRadius: 8, 
-    marginTop: 0,
-    marginHorizontal: 0,
-    shadowColor: 'rgba(214, 234, 248, 0.699)',
-    shadowOffset: { width: 1, height: 1 },
-    shadowOpacity: 1,
-    shadowRadius: 13,
-    elevation: 5, 
-  },
-  notebookBase: {
-    width: 108,
-    height: 15,
-    backgroundColor: 'white',
-    borderTopLeftRadius: 0,
-    borderTopRightRadius: 100,
-    borderBottomRightRadius: 0,
-    borderBottomLeftRadius: 100,
-    marginLeft: 10,
-    marginTop: 1,
-    marginBottom: 15,
-    shadowColor: '#1a1717',
-    shadowOffset: { width: 3, height: 11 },
-    shadowOpacity: 0.8,
-    shadowRadius: 11,
-    elevation: 10, 
-  },
-
-  logoClara: {
-    backgroundColor: '#ffffff',
-    shadowColor: '#dbeafe',
-  },
-
-  logoEscura: {
-    backgroundColor: '#1f2937',
-    shadowColor: '#93c5fd',
-  },
+  tela: { flex: 1, backgroundColor: '#fdfcf8' },
+  rolagem: { flexGrow: 1 },
+  // Abertura preta que encosta no topo e nas laterais, com o canto inferior esquerdo bem arredondado.
+  abertura: { backgroundColor: '#0e0e10', borderBottomLeftRadius: 92, minHeight: 180, justifyContent: 'center' },
+  aberturaLinha: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', paddingVertical: 40 },
+  formulario: { width: '100%', maxWidth: 410, alignSelf: 'center', paddingHorizontal: 26, paddingVertical: 30, gap: 20 },
+  titulo: { fontFamily: fontes.titulo, fontSize: 30, lineHeight: 33, letterSpacing: -0.6, color: '#141416' },
+  campo: { gap: 7 },
+  rotulo: { fontFamily: fontes.forte, fontSize: 14, color: '#141416' },
+  entrada: { minHeight: 48, borderWidth: 1, borderColor: '#c4c4ca', borderRadius: 8, backgroundColor: '#ffffff', paddingHorizontal: 12, paddingVertical: 9,
+    fontFamily: fontes.medio, fontSize: 16, color: '#141416' },
+  manter: { flexDirection: 'row', alignItems: 'center', gap: 10, alignSelf: 'flex-start' },
+  caixa: { width: 20, height: 20, borderRadius: 4, borderWidth: 1.5, borderColor: '#adadb4', backgroundColor: '#ffffff', alignItems: 'center', justifyContent: 'center' },
+  caixaMarcada: { backgroundColor: '#0e0e10', borderColor: '#0e0e10' },
+  textoManter: { fontFamily: fontes.texto, fontSize: 15, color: '#141416' },
+  entrar: { minHeight: 52, borderRadius: 8, backgroundColor: '#0e0e10', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
+  textoEntrar: { fontFamily: fontes.forte, fontSize: 16, color: '#ffffff' },
+  rodape: { fontFamily: fontes.texto, fontSize: 13, color: '#56565f', textAlign: 'center' },
+  carregamento: { flex: 1, backgroundColor: '#0e0e10', alignItems: 'center', justifyContent: 'center', gap: 22 },
+  textoCarregamento: { fontFamily: fontes.medio, fontSize: 15, color: '#e4e4eb' },
 });

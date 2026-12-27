@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, DeviceEventEmitter, Platform, Pressable, StyleSheet, Text, Vibration, View } from 'react-native';
+import { AppState, DeviceEventEmitter, Platform, StyleSheet, Text, Vibration, View } from 'react-native';
 import { usePathname } from 'expo-router';
 import * as signalR from '@microsoft/signalr';
 import { Ionicons } from '@expo/vector-icons';
@@ -15,7 +15,7 @@ import AppOverlay from '../native/AppOverlay';
 import { Audio } from 'expo-av';
 import { Botao, Folha, fontes, useWr } from './wr';
 
-const vazio: EstadoRadio = { chamada: null, eu: null, conectado: false, preparando: false, erro: '', apertado: false, retornos: [] };
+const vazio: EstadoRadio = { chamada: null, eu: null, conectado: false, preparando: false, erro: '', apertado: false, retornos: [], geral: null, ouvindoGeral: null };
 type Radio = {
   estado: EstadoRadio;
   // Pedido de retorno em aberto deste motorista (nulo = nenhum). O pedido é só um registro: não abre o canal.
@@ -57,7 +57,9 @@ function tocarAlertaRadio(chave: string) {
 const ALERTAS_PARA_CONECTAR = 3;
 
 // Botão de segurar para falar, com os segundos que restam da fala (a mesma hora em que o servidor corta).
-// O relógio fica aqui dentro: só o botão é redesenhado a cada passo.
+// O relógio fica aqui dentro: só o botão é redesenhado a cada passo. O botão é sempre o mesmo durante a conversa:
+// se ele fosse recriado quando a vez chega, o dedo que já está nele deixaria de ser acompanhado e soltar não pararia
+// a fala (era preciso tocar de novo para parar).
 function BotaoFalar({ falaAte, falando, ocupado, apertar, soltar }: { falaAte?: string | null; falando: boolean; ocupado: boolean; apertar: () => void; soltar: () => void }) {
   const { c } = useWr();
   const [agora, setAgora] = useState(() => Date.now());
@@ -67,14 +69,22 @@ function BotaoFalar({ falaAte, falando, ocupado, apertar, soltar }: { falaAte?: 
     return () => clearInterval(relogio);
   }, [falaAte]);
   const resta = falaAte ? Math.max(0, Math.min(LIMITE_FALA_S * 1000, Date.parse(falaAte) - agora)) : LIMITE_FALA_S * 1000;
+  // Igual a um rádio: fala enquanto o dedo está no botão e para ao soltar. O botão fica com o toque do começo ao
+  // fim (não o entrega para a rolagem nem para outro elemento se o dedo escorregar), então a fala não corta sozinha.
+  const seguro = useRef(false);
+  const comecar = () => { if (ocupado || seguro.current) return; seguro.current = true; apertar(); };
+  const terminar = () => { if (!seguro.current) return; seguro.current = false; soltar(); };
+  const corFundo = ocupado ? c.campo : falando ? c.transmitindo : c.radio;
+  const corFrente = ocupado ? c.suave : falando ? c.sobreTransmitindo : '#ffffff';
   return (
-    <View style={[s.anel, { borderColor: falando ? c.roxo : c.linha }]}>
-      <Pressable accessibilityRole="button" accessibilityLabel="Segure para falar" accessibilityState={{ disabled: ocupado }} disabled={ocupado}
-        onPressIn={apertar} onPressOut={soltar} onTouchCancel={soltar}
-        style={[s.falar, { backgroundColor: falando ? c.roxo : c.escuro }, ocupado && { opacity: 0.45 }]}>
-        <IconeRadio tamanho={52} cor="#fff" />
-        <Text accessibilityLabel={`${Math.ceil(resta / 1000)} segundos restantes`} style={s.tempo}>{Math.ceil(resta / 1000)} s</Text>
-      </Pressable>
+    <View style={[s.anel, { borderColor: falando ? c.transmitindo : ocupado ? c.linha : c.radio }]}>
+      <View accessible accessibilityRole="button" accessibilityLabel="Segure para falar" accessibilityState={{ disabled: ocupado, selected: falando }}
+        onStartShouldSetResponder={() => !ocupado} onMoveShouldSetResponder={() => !ocupado} onResponderTerminationRequest={() => false}
+        onResponderGrant={comecar} onResponderRelease={terminar} onResponderTerminate={terminar}
+        style={[s.falar, { backgroundColor: corFundo }]}>
+        <IconeRadio tamanho={52} cor={corFrente} />
+        <Text accessibilityLabel={`${Math.ceil(resta / 1000)} segundos restantes`} style={[s.tempo, { color: corFrente }]}>{Math.ceil(resta / 1000)} s</Text>
+      </View>
     </View>
   );
 }
@@ -176,13 +186,13 @@ export default function RadioProvider({ children }: { children: React.ReactNode 
         if (a) DeviceEventEmitter.emit('abrirConversa', { perfil: a.de.perfil, id: a.de.id });
       }} />
     </Folha>
-    <Folha visivel={ativo && (!!chamada || !!estado.erro || estado.preparando)} titulo={recebendo && daAgencia ? 'Agência chamando' : 'Rádio'} preso={!!chamada} onFechar={() => client.current?.end()}>
+    <Folha visivel={ativo && (!!chamada || !!estado.erro || estado.preparando)} titulo="Rádio" preso={!!chamada} onFechar={() => client.current?.end()}>
       <View style={s.centro}>
         <Text style={[s.nome, { color: c.tinta }]} numberOfLines={2}>{outro?.nome || 'Rádio'}</Text>
-        {!!chamada && <Text style={[s.linha, { color: c.suave }]}>{chamada.status === 'Ativa' ? 'Canal individual' : daAgencia ? 'Chamada individual da agência' : 'Rádio individual'}</Text>}
-        {chamada?.status === 'Ativa' && <BotaoFalar key={chamada.falante ? chamada.falaAte || 'fala' : 'livre'} falaAte={chamada.falante ? chamada.falaAte : null}
+        {!!chamada && <Text style={[s.linha, { color: c.suave }]}>{chamada.status === 'Ativa' ? 'Canal individual' : daAgencia ? 'Rádio da agência' : 'Rádio individual'}</Text>}
+        {chamada?.status === 'Ativa' && <BotaoFalar falaAte={chamada.falante ? chamada.falaAte : null}
           falando={falando} ocupado={ouvindo} apertar={() => client.current?.press()} soltar={() => client.current?.release()} />}
-        {!!situacao && <Text accessibilityLiveRegion="polite" style={[s.situacao, { color: falando ? c.roxo : c.tinta }]}>{situacao}</Text>}
+        {!!situacao && <Text accessibilityLiveRegion="polite" style={[s.situacao, { color: c.tinta }]}>{situacao}</Text>}
         {!!estado.erro && <Text accessibilityRole="alert" style={[s.linha, { color: c.vermelho, fontFamily: fontes.forte }]}>{estado.erro}</Text>}
         {chamada?.status === 'Ativa' && !estado.erro && <Text style={[s.linha, { color: c.suave }]}>Solte para ouvir · até {LIMITE_FALA_S} s por fala</Text>}
       </View>

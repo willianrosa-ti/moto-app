@@ -82,6 +82,9 @@ public class RideMonitorService extends Service {
     private long ultimaConsultaRadio = 0;
     private long ultimaConsultaJornada = 0;
     private final Set<String> filaConhecida = new HashSet<>();
+    // Corridas que já estiveram na fila deste motorista. Quando uma delas vira a corrida atual, é a próxima da fila:
+    // começa direto no embarque, sem a contagem de 5 segundos da chamada que chega com o motorista livre.
+    private final Set<String> filaJaVista = new HashSet<>();
     private volatile String apiBase = API_BASE_PADRAO;
     private volatile Location ultimaLocalizacao;
     private volatile long ultimoEnvioLocalizacaoMs = 0L;
@@ -302,8 +305,10 @@ public class RideMonitorService extends Service {
 
         if (!corridaNova || !corridaAtiva.optBoolean("direcionada", false)) return;
 
+        boolean daFila = filaJaVista.remove(idCorrida);
         tocarAlertaCorrida();
-        notificarCorridaDirecionada();
+        if (daFila) notificarCorrida("Proxima corrida da fila", "Sua proxima corrida ja comecou. Toque para abrir.", true);
+        else notificarCorridaDirecionada();
 
         if (!appEmPrimeiroPlano) {
             abrirAppParaCorridaDirecionada();
@@ -804,6 +809,12 @@ public class RideMonitorService extends Service {
     private void notificarCorridaDirecionada() { notificarCorridaDirecionada(false); }
 
     private void notificarCorridaDirecionada(boolean emFila) {
+        if (emFila) notificarCorrida("Nova corrida na fila", "Você tem outra corrida aguardando a conclusão da atual.", false);
+        else notificarCorrida("Corrida direcionada para voce", "A corrida ira iniciar em 5 segundos.", true);
+    }
+
+    // telaCheia: acende a tela e mostra o aviso por cima (corrida que começa agora); sem ela, só a notificação.
+    private void notificarCorrida(String titulo, String texto, boolean telaCheia) {
         criarCanalNotificacao();
 
         PendingIntent pendingIntent = criarPendingIntentAbrirApp(1);
@@ -814,15 +825,15 @@ public class RideMonitorService extends Service {
             : new Notification.Builder(this);
 
         builder
-            .setContentTitle(emFila ? "Nova corrida na fila" : "Corrida direcionada para voce")
-            .setContentText(emFila ? "Você tem outra corrida aguardando a conclusão da atual." : "A corrida ira iniciar em 5 segundos.")
+            .setContentTitle(titulo)
+            .setContentText(texto)
             .setSmallIcon(icone)
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
             .setCategory(Notification.CATEGORY_ALARM)
             .setPriority(Notification.PRIORITY_MAX)
             .setDefaults(Notification.DEFAULT_ALL)
-            .setFullScreenIntent(pendingIntent, !emFila)
+            .setFullScreenIntent(pendingIntent, telaCheia)
             .setVibrate(new long[] {0, 450, 250, 450});
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
@@ -1007,6 +1018,8 @@ public class RideMonitorService extends Service {
         for (int i = 0; i < fila.length(); i++) {
             String id = fila.getJSONObject(i).optString("id"); atual.add(id);
             if (!filaConhecida.contains(id)) nova = true;
+            if (filaJaVista.size() > 200) filaJaVista.clear();
+            filaJaVista.add(id);
         }
         filaConhecida.clear(); filaConhecida.addAll(atual);
         if (nova) { tocarAlertaCorrida(); notificarCorridaDirecionada(true); }

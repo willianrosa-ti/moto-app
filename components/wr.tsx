@@ -1,8 +1,10 @@
-// Identidade MIL-LIN · WR Sistemas no app do motorista: Archivo, grafite #141416, superfícies escuras #0E0E10 e roxo
-// WR #8C0BCD em seleção, foco e detalhes. Cartões com cantos assimétricos (18/18/18/6). Tema claro e escuro.
+// Identidade MIL-LIN · WR Sistemas no app do motorista: Archivo, grafite #141416 e superfícies pretas #0E0E10.
+// Padrão WR em preto e branco, sempre no tema claro (mesmo com o celular em modo escuro). A cor fica só em estado:
+// verde, vermelho, a bolinha vermelha de aviso e o laranja do botão do rádio enquanto transmite.
+// Cartões com cantos assimétricos (18/18/18/6).
 import { Ionicons } from '@expo/vector-icons';
 import React from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View, useColorScheme, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
+import { Modal, Pressable, ScrollView, StyleSheet, Text, View, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 
 export const fontes = {
   texto: 'Archivo-Regular', medio: 'Archivo-Medium', forte: 'Archivo-SemiBold', negrito: 'Archivo-Bold',
@@ -17,22 +19,18 @@ export const ARQUIVOS_FONTE = {
   'ArchivoMarca-ExtraBold': require('../assets/fonts/ArchivoMarca-ExtraBold.ttf'),
 };
 
+// radio / transmitindo: o botão de falar (verde parado, laranja enquanto a voz sai). aviso: bolinha de novidade.
 const claro = {
-  fundo: '#fdfcf8', painel: '#ffffff', tinta: '#141416', suave: '#56565f', linha: '#e3e3e6', campo: '#f4f4f5',
-  escuro: '#0e0e10', sobreEscuro: '#ffffff', suaveSobreEscuro: '#c9c9d1', roxo: '#8c0bcd', roxoClaro: '#f1dbff',
-  verde: '#087351', verdeClaro: '#e2f3ec', vermelho: '#b13732', vermelhoClaro: '#fbe9e7', veu: 'rgba(20,19,24,0.4)',
+  fundo: '#fdfcf8', painel: '#ffffff', tinta: '#141416', suave: '#56565f', linha: '#e3e3e6', campo: '#f4f4f5', borda: '#adadb4',
+  escuro: '#0e0e10', sobreEscuro: '#ffffff', suaveSobreEscuro: '#e4e4eb',
+  verde: '#087351', verdeForte: '#087957', verdeClaro: '#e2f3ec', vermelho: '#b13732', vermelhoClaro: '#fbe9e7', aviso: '#d92d20',
+  radio: '#087c58', transmitindo: '#ff8a34', sobreTransmitindo: '#19140e', onda: '#bebec6', veu: 'rgba(20,19,24,0.4)',
   botao: '#0e0e10', sobreBotao: '#ffffff',
 };
-const escuro: typeof claro = {
-  fundo: '#18181c', painel: '#222227', tinta: '#f4f4f5', suave: '#a9a9b4', linha: '#34343b', campo: '#2a2a30',
-  escuro: '#0e0e10', sobreEscuro: '#ffffff', suaveSobreEscuro: '#c9c9d1', roxo: '#c271ff', roxoClaro: '#3a2050',
-  verde: '#4fd1a5', verdeClaro: '#17352c', vermelho: '#ff8a80', vermelhoClaro: '#3d2020', veu: 'rgba(0,0,0,0.6)',
-  botao: '#f4f4f5', sobreBotao: '#141416',
-};
 export type Cores = typeof claro;
+// Um tema só. Fica como gancho para as telas continuarem pedindo as cores do mesmo jeito.
 export function useWr() {
-  const tema = useColorScheme();
-  return { c: tema === 'dark' ? escuro : claro, escuro: tema === 'dark' };
+  return { c: claro };
 }
 
 export const CANTOS = { borderTopLeftRadius: 18, borderTopRightRadius: 18, borderBottomRightRadius: 18, borderBottomLeftRadius: 6 };
@@ -49,19 +47,22 @@ export function Marca({ tamanho = 24, cor, papel }: { tamanho?: number; cor?: st
 
 type BotaoProps = {
   titulo: string; onPress?: () => void; icone?: keyof typeof Ionicons.glyphMap; esquerda?: React.ReactNode;
-  tipo?: 'escuro' | 'contorno' | 'perigo' | 'texto'; desabilitado?: boolean; estilo?: StyleProp<ViewStyle>; rotulo?: string;
+  // verde: "Solicitar rádio" no início (cheio). verdeContorno: o mesmo pedido durante a corrida.
+  tipo?: 'escuro' | 'contorno' | 'perigo' | 'texto' | 'verde' | 'verdeContorno'; desabilitado?: boolean; estilo?: StyleProp<ViewStyle>; rotulo?: string;
   // Dois botões lado a lado em tela estreita: menos margem e letra um pouco menor, sem quebrar o texto.
   compacto?: boolean;
+  corTexto?: string;
 };
 // Botão principal escuro (ações grandes, para usar com uma mão) e o de contorno para a ação secundária.
-export function Botao({ titulo, onPress, icone, esquerda, tipo = 'contorno', desabilitado, estilo, rotulo, compacto }: BotaoProps) {
+export function Botao({ titulo, onPress, icone, esquerda, tipo = 'contorno', desabilitado, estilo, rotulo, compacto, corTexto: corPedida }: BotaoProps) {
   const { c } = useWr();
-  const cheio = tipo === 'escuro';
-  const corTexto = cheio ? c.sobreBotao : tipo === 'perigo' ? c.vermelho : c.tinta;
+  const cheio = tipo === 'escuro' || tipo === 'verde';
+  const fundo = tipo === 'verde' ? c.verdeForte : c.botao;
+  const corTexto = corPedida || (cheio ? c.sobreBotao : tipo === 'perigo' ? c.vermelho : tipo === 'verdeContorno' ? c.verde : c.tinta);
   return (
     <Pressable accessibilityRole="button" accessibilityLabel={rotulo || titulo} accessibilityState={{ disabled: !!desabilitado }} disabled={desabilitado} onPress={onPress}
-      style={({ pressed }) => [e.botao, tipo !== 'texto' && { borderWidth: 1, borderColor: cheio ? c.botao : tipo === 'perigo' ? c.vermelho : '#adadb4' },
-        cheio && { backgroundColor: c.botao }, tipo === 'texto' && { minHeight: 40 }, compacto && { paddingHorizontal: 8, gap: 6 }, (pressed || desabilitado) && { opacity: 0.6 }, estilo]}>
+      style={({ pressed }) => [e.botao, tipo !== 'texto' && { borderWidth: 1, borderColor: cheio ? fundo : tipo === 'perigo' ? c.vermelho : tipo === 'verdeContorno' ? c.verde : c.borda },
+        cheio && { backgroundColor: fundo }, tipo === 'texto' && { minHeight: 40 }, compacto && { paddingHorizontal: 8, gap: 6 }, (pressed || desabilitado) && { opacity: 0.6 }, estilo]}>
       {esquerda}
       {icone && <Ionicons name={icone} size={20} color={corTexto} />}
       <Text numberOfLines={compacto ? 1 : undefined} style={[e.textoBotao, { color: corTexto }, compacto && { fontSize: 15, flexShrink: 1 }, tipo === 'texto' && { textDecorationLine: 'underline', fontFamily: fontes.medio }]}>{titulo}</Text>

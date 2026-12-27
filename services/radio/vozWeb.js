@@ -169,12 +169,13 @@ export function criarRadioMediaWeb(reservarMicrofone) {
   }
 
   return {
-    async abrir() {
-      liberar ??= reservarMicrofone('radio');
+    // soOuvir: rádio para todos no app do motorista (ele só escuta): o microfone não é reservado nem aberto.
+    async abrir({ soOuvir = false } = {}) {
+      if (!soOuvir) liberar ??= reservarMicrofone('radio');
       sessao = true;
       await contexto().resume().catch(() => {});
       // Permissão já dada: o microfone já fica pronto, e a primeira fala sai sem atraso.
-      if (await microfonePermitido() && sessao) abrirMicrofone().catch(() => {});
+      if (!soOuvir && await microfonePermitido() && sessao) abrirMicrofone().catch(() => {});
     },
     async microfone(modo, cb) {
       aoPedaco = cb;

@@ -4,8 +4,9 @@ import { motoristaFetch } from '../../services/motoristaApi';
 import { NIVEIS_BIPE, VOLUME_BIPE_PADRAO, definirVolumeBipe, lerVolumeBipe } from '../../services/volumeBipe';
 import { tocarBipeTeste } from '../../components/RadioProvider';
 import PedidoDeRadio from '../../components/PedidoDeRadio';
+import IconeRadio from '../../components/IconeRadio';
 import TelaInterna from '../../components/TelaInterna';
-import { fontes, texto, useWr } from '../../components/wr';
+import { Folha, ItemMenu, fontes, texto, useWr } from '../../components/wr';
 
 type Preferencias = { offlineRadio: boolean; radioDireto: boolean; offlineAlerta: boolean; ocupadoRadio: boolean; ocupadoAlerta: boolean };
 const PADRAO: Preferencias = { offlineRadio: false, radioDireto: false, offlineAlerta: false, ocupadoRadio: false, ocupadoAlerta: false };
@@ -20,6 +21,7 @@ export default function Configuracoes() {
   const [volume, setVolume] = useState(VOLUME_BIPE_PADRAO);
   const [salvando, setSalvando] = useState(false);
   const [erro, setErro] = useState('');
+  const [pedidoAberto, setPedidoAberto] = useState(false);
 
   useEffect(() => {
     lerVolumeBipe().then(setVolume);
@@ -56,33 +58,34 @@ export default function Configuracoes() {
   const linha = (campo: keyof Preferencias, titulo: string, descricao: string, desativado = false) => (
     <View style={[s.linha, { borderBottomColor: c.linha }, desativado && { opacity: 0.45 }]}>
       <View style={{ flex: 1 }}><Text style={t.rotulo}>{titulo}</Text><Text style={t.pequeno}>{descricao}</Text></View>
-      <Switch value={!!preferencias?.[campo]} disabled={salvando || desativado} onValueChange={v => alterar(campo, v)} trackColor={{ true: c.roxo }} accessibilityLabel={titulo} />
+      <Switch value={!!preferencias?.[campo]} disabled={salvando || desativado} onValueChange={v => alterar(campo, v)} trackColor={{ true: c.verde, false: c.borda }} thumbColor="#ffffff" accessibilityLabel={titulo} />
     </View>
   );
 
   return (
     <TelaInterna titulo="Configurações">
-      <Text accessibilityRole="header" style={t.h2}>Volume do bipe</Text>
-      <Text style={t.pequeno}>Só o bipe do rádio (ao apertar para falar e quando a agência começa a falar). A voz não muda. Tocar em um nível faz o teste neste aparelho.</Text>
-      <View style={s.niveis} accessibilityRole="radiogroup">
+      {/* Tocar em um nível já testa o bipe neste aparelho (só o bipe muda; a voz, não). */}
+      <Text accessibilityRole="header" style={s.titulo}>Volume do bipe</Text>
+      <View style={[s.niveis, { backgroundColor: c.campo }]} accessibilityRole="radiogroup">
         {NIVEIS_BIPE.map(n => {
           const marcado = Math.abs(volume - n) < 0.01;
           return (
             <Pressable key={n} accessibilityRole="radio" accessibilityState={{ checked: marcado }} accessibilityLabel={n === 0 ? 'Bipe mudo' : `Bipe ${Math.round(n * 100)}%`}
-              onPress={() => escolherVolume(n)} style={[s.nivel, { borderColor: marcado ? c.botao : '#adadb4', backgroundColor: marcado ? c.botao : 'transparent' }]}>
-              <Text style={[s.nivelTexto, { color: marcado ? c.sobreBotao : c.tinta }]}>{n === 0 ? 'Mudo' : `${Math.round(n * 100)}%`}</Text>
+              onPress={() => escolherVolume(n)} style={[s.nivel, marcado && s.nivelMarcado]}>
+              <Text numberOfLines={1} style={[s.nivelTexto, { color: marcado ? c.tinta : c.suave }, marcado && { fontFamily: fontes.negrito }]}>{n === 0 ? 'Mudo' : `${Math.round(n * 100)}%`}</Text>
             </Pressable>
           );
         })}
       </View>
 
       {!comunicacao && (
-        <>
-          <Text accessibilityRole="header" style={[t.h2, { marginTop: 12 }]}>Solicitação de rádio</Text>
-          <Text style={t.pequeno}>Você pede o retorno e a agência chama. O pedido não abre o canal nem liga o microfone.</Text>
-          <PedidoDeRadio />
-        </>
+        <View style={[s.itens, { borderTopColor: c.linha }]}>
+          <ItemMenu esquerda={<IconeRadio tamanho={22} cor={c.tinta} />} titulo="Solicitação de rádio" onPress={() => setPedidoAberto(true)} />
+        </View>
       )}
+      <Folha visivel={pedidoAberto} titulo="Rádio com a agência" onFechar={() => setPedidoAberto(false)}>
+        <PedidoDeRadio />
+      </Folha>
 
       {comunicacao && !!preferencias && (
         <>
@@ -101,8 +104,12 @@ export default function Configuracoes() {
 }
 
 const s = StyleSheet.create({
-  niveis: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  nivel: { flexGrow: 1, flexBasis: '21%', minHeight: 48, borderRadius: 8, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
-  nivelTexto: { fontFamily: fontes.forte, fontSize: 15 },
+  titulo: { fontFamily: fontes.titulo, fontSize: 19, letterSpacing: -0.3, color: '#141416' },
+  // Controle segmentado da prévia: trilho claro e o nível escolhido em branco.
+  niveis: { flexDirection: 'row', borderRadius: 10, padding: 4, gap: 2 },
+  nivel: { flex: 1, minHeight: 44, borderRadius: 7, alignItems: 'center', justifyContent: 'center' },
+  nivelMarcado: { backgroundColor: '#ffffff', elevation: 2, shadowColor: '#171723', shadowOpacity: 0.12, shadowRadius: 4, shadowOffset: { width: 0, height: 2 } },
+  nivelTexto: { fontFamily: fontes.medio, fontSize: 13 },
+  itens: { borderTopWidth: 1, marginTop: 8 },
   linha: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12, borderBottomWidth: 1 },
 });

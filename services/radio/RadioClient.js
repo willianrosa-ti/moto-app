@@ -1,7 +1,8 @@
 // Protocolo compartilhado pelo app e painel; sem dependência de DOM ou React Native.
 // Rádio pelo servidor (estilo Zello): a voz vai em pedaços de ~200 ms pela conexão já aberta com a API,
 // que repassa na hora para o outro lado. Não há ligação para montar: chamar → o outro lado atende sozinho → canal ativo.
-// media: abrir() prepara a saída de áudio (sem microfone); microfone(modo, aoPedaco) com modo 'parado' | 'pronto'
+// media: abrir(opcoes) prepara a saída de áudio (opcoes.soOuvir: nunca abre o microfone); nativo = verdadeiro quando o
+// aparelho toca sozinho a voz do rádio para todos (Android); microfone(modo, aoPedaco) com modo 'parado' | 'pronto'
 // (microfone aberto, guardando a voz sem enviar) | 'enviando' (sai primeiro o que foi guardado) e, ao parar de enviar,
 // devolve o último pedaço; tocar(pedaco); fimFala(); clear(). Opcional: destino(alvo, id) faz a voz sair direto do
 // microfone para o servidor (Android), sem passar por aqui; sem ele, cada pedaço chega em aoPedaco e é enviado daqui.
@@ -16,7 +17,9 @@ export class RadioClient {
     // retornos: pedidos de retorno em aberto ({ motoristaId, agenciaId, nome, em }). Na agência é a fila, por ordem de
     // chegada; no motorista, o próprio pedido (lista vazia = sem pedido). O pedido é só um registro: não abre conversa,
     // não ocupa o canal e não liga microfone.
-    this.state = { chamada: null, eu: null, conectado: false, preparando: false, erro: '', apertado: false, retornos: [] };
+    // geral (agência): rádio para todos em uso ({ apertado, falando, falaAte, ouvintes }) ou nulo.
+    // ouvindoGeral (motorista): a agência está falando com todos ({ nome, falaAte, fala }) ou nulo.
+    this.state = { chamada: null, eu: null, conectado: false, preparando: false, erro: '', apertado: false, retornos: [], geral: null, ouvindoGeral: null };
     // O servidor guarda os pedidos de retorno (true). Servidor antigo (false): o pedido vai como alerta para a agência
     // e a fila fica só neste aparelho. Nulo: ainda não se sabe.
     this.retornoServidor = null;
@@ -24,10 +27,14 @@ export class RadioClient {
     // soltando: devolução da vez em andamento (microfone fechando + resposta do servidor). aperto: conta os toques no botão.
     this.soltando = null; this.aperto = 0;
     this.modo = 'parado'; this.micFila = Promise.resolve(); this.geracao = 0; this.seq = 0; this.avisoMs = 2000;
+    // Rádio para todos: botão seguro, toques, número da fala dado pelo servidor, áudio aberto e devolução em andamento.
+    this.geralHeld = false; this.geralAperto = 0; this.geralFala = 0; this.geralAberto = false; this.geralSoltando = null; this.geralFimMs = 2000;
     hub.on('RadioEstado', e => this.receive(e));
     hub.on('RadioVoz', v => this.ouvir(v));
     hub.on('RadioAlertaAvulso', a => { if (this.disposed) return; this.retornoPorAlerta(a); this.aoAlertaAvulso(a); });
     hub.on('RadioRetornos', lista => this.receberRetornos(lista));
+    hub.on('GrupoRadio', e => this.receberGeral(e));
+    hub.on('GrupoVoz', v => this.ouvirGeral(v));
     hub.onreconnecting(() => this.offline());
     hub.onreconnected(() => { this.emit({ conectado: true }); this.sincronizar(); });
     hub.onclose(() => { this.offline(); if (!this.disposed) this.retry = setTimeout(() => this.start(), 4000); });
@@ -280,6 +287,108 @@ export class RadioClient {
     if (!id || !p?.dados || this.state.chamada?.id !== id || !this.state.conectado) return;
     try { Promise.resolve(this.hub.send('Voz', id, p.fala, this.seq++, p.codec, p.dados)).catch(() => {}); } catch { /* pedaço perdido */ }
   }
+  // ---- Rádio para todos (MIL-LIN): a agência segura o botão e fala; os motoristas online dela escutam. ----
+  // Só a agência fala; não abre conversa nem mexe no rádio individual. motoristas: nulo = todos os online; lista de
+  // ids = só eles. O microfone abre na hora e guarda a voz; quando o servidor dá a vez, sai primeiro o que foi dito.
+  async pressGeral(motoristas = null) {
+    if (this.geralHeld || this.state.chamada || this.state.preparando) return;
+    if (!this.state.conectado) { this.emit({ erro: 'Rádio sem conexão. Aguarde a reconexão.' }); return; }
+    this.geralHeld = true;
+    const aperto = ++this.geralAperto;
+    this.tocarBipe('falar');
+    this.emit({ geral: { apertado: true, falando: false, falaAte: null, ouvintes: this.state.geral?.ouvintes ?? null }, erro: '' });
+    try {
+      if (!this.geralAberto) { this.geralAberto = true; await this.media.abrir(); }
+      this.micGeral('pronto');
+      // A devolução da fala anterior chega ao servidor antes do novo pedido.
+      if (this.geralSoltando) await this.geralSoltando;
+      if (!this.geralHeld || aperto !== this.geralAperto) return;
+      const e = await this.hub.invoke('GeralFalar', motoristas);
+      // Soltou antes da resposta: quem soltou já devolveu a vez, e nada foi transmitido.
+      if (!this.geralHeld || aperto !== this.geralAperto) return;
+      this.geralFala = e.fala;
+      this.emit({ geral: { apertado: true, falando: true, falaAte: e.falaAte, ouvintes: e.ouvintes } });
+      // Cada fala vai até 30 s (o servidor corta no mesmo tempo).
+      clearTimeout(this.geralTimer);
+      this.geralTimer = setTimeout(() => this.releaseGeral(), Math.max(0, Math.min(30010, Date.parse(e.falaAte) - Date.now() + 10)));
+      await this.micGeral('enviando');
+    } catch (e) {
+      this.geralHeld = false; clearTimeout(this.geralTimer);
+      await this.micGeral('parado');
+      this.geralFala = 0;
+      // Servidor que ainda não recebeu o rádio para todos (painel atualizado antes da API).
+      this.emit({ geral: this.geralParado(), erro: metodoAusente(e) ? 'O rádio para todos ainda não está disponível no servidor.' : cleanError(e, 'Não foi possível falar com todos.') });
+    }
+  }
+  async releaseGeral() {
+    if (!this.geralHeld) return;
+    this.geralHeld = false; clearTimeout(this.geralTimer);
+    const esta = this.geralSoltando = (async () => {
+      // O último pedaço da fala sai antes de liberar a vez.
+      await this.micGeral('parado');
+      if (this.state.conectado) try { await this.hub.invoke('GeralLiberar'); } catch { /* a fala vence sozinha em 30 s */ }
+      this.geralFala = 0;
+    })().catch(() => {});
+    this.emit({ geral: this.geralParado() });
+    await esta;
+    if (this.geralSoltando === esta) this.geralSoltando = null;
+  }
+  // A agência saiu do rádio para todos: solta a vez e devolve o microfone.
+  async fecharGeral() {
+    await this.releaseGeral();
+    if (this.geralSoltando) await this.geralSoltando;
+    if (this.geralAberto && !this.state.chamada) { this.geralAberto = false; this.modo = 'parado'; try { this.media.clear(); } catch { /* mídia já fechada */ } }
+    this.emit({ geral: null });
+  }
+  geralParado() { return this.state.geral ? { ...this.state.geral, apertado: false, falando: false, falaAte: null } : null; }
+  micGeral(modo) {
+    this.modo = modo;
+    this.micFila = this.micFila.then(async () => {
+      const ultimo = await this.media.microfone(modo, p => this.enviarGeral(p));
+      if (ultimo) this.enviarGeral(ultimo);
+    }).catch(e => {
+      if (modo === 'parado') return;
+      // Sem microfone (permissão negada, ocupado): solta o botão, devolve a vez e avisa.
+      const erro = cleanError(e, 'Não foi possível abrir o microfone.');
+      this.geralHeld = false; clearTimeout(this.geralTimer); this.geralFala = 0;
+      Promise.resolve(this.hub.invoke('GeralLiberar')).catch(() => {});
+      this.emit({ geral: this.geralParado(), erro });
+    });
+    return this.micFila;
+  }
+  enviarGeral(p) {
+    if (!p?.dados || !this.geralFala || !this.state.conectado) return;
+    try { Promise.resolve(this.hub.send('GeralVoz', this.geralFala, this.seq++, p.codec, p.dados)).catch(() => {}); } catch { /* pedaço perdido */ }
+  }
+  // Motorista: a agência começou (falante) ou terminou de falar com todos. No Android quem toca a voz e o bipe é o
+  // rádio nativo (media.nativo), inclusive com a tela apagada; aqui fica só o aviso na tela.
+  receberGeral(e) {
+    if (this.disposed || e?.grupoId !== RADIO_GERAL || this.state.eu?.perfil !== 'Motorista') return;
+    clearTimeout(this.geralFim);
+    if (e.falante) {
+      const nova = this.state.ouvindoGeral?.fala !== e.fala;
+      this.emit({ ouvindoGeral: { nome: e.falante.nome, falaAte: e.falaAte, fala: e.fala } });
+      if (nova && !this.state.chamada) this.tocarBipe('ouvir');
+      // Fim que não chegou (conexão caiu no meio): a fala nunca passa de 30 s.
+      this.geralFim = setTimeout(() => this.fimGeral(), 32000);
+      return;
+    }
+    if (this.geralAberto) try { this.media.fimFala(); } catch { /* sem áudio aberto */ }
+    // Os últimos pedaços ainda tocam antes de o aviso sair.
+    this.geralFim = setTimeout(() => this.fimGeral(), this.geralFimMs);
+  }
+  fimGeral() {
+    clearTimeout(this.geralFim);
+    if (this.state.ouvindoGeral) this.emit({ ouvindoGeral: null });
+    if (this.geralAberto && !this.state.chamada && this.state.eu?.perfil === 'Motorista') { this.geralAberto = false; try { this.media.clear(); } catch { /* mídia já fechada */ } }
+  }
+  // Pedaço de voz da agência para todos. Com o rádio individual aberto, a conversa tem a preferência.
+  ouvirGeral(v) {
+    if (this.disposed || v?.grupoId !== RADIO_GERAL || this.state.chamada || this.media.nativo || this.state.eu?.perfil !== 'Motorista') return;
+    if (!this.geralAberto) { this.geralAberto = true; Promise.resolve().then(() => this.media.abrir({ soOuvir: true })).catch(() => {}); }
+    // Números de fala separados dos da conversa (o tocador recomeça a cada fala nova).
+    try { this.media.tocar({ ...v, id: 'geral', fala: 1000000 + v.fala }); } catch (e) { if (e?.message) this.emit({ erro: e.message }); }
+  }
   async end(message = '') {
     const c = this.state.chamada;
     this.cleanup(); this.emit({ chamada: null, erro: message }); this.avisoBreve(message);
@@ -297,22 +406,28 @@ export class RadioClient {
   }
   offline() {
     const c = this.state.chamada; if (c) this.closed.add(c.id);
-    this.cleanup(); this.emit({ conectado: false, chamada: null, erro: c ? 'Conexão perdida. Chame novamente quando reconectar.' : this.state.erro });
+    clearTimeout(this.geralFim);
+    this.cleanup(); this.emit({ conectado: false, chamada: null, geral: this.geralParado(), ouvindoGeral: null, erro: c ? 'Conexão perdida. Chame novamente quando reconectar.' : this.state.erro });
     if (c) this.avisoBreve(this.state.erro);
   }
   cleanup() {
     this.held = false; this.aberto = false; this.atendendo = null; this.soltando = null;
+    // A mídia fecha logo abaixo: o rádio para todos reabre o áudio no próximo uso.
+    this.geralHeld = false; this.geralAberto = false; this.geralFala = 0; clearTimeout(this.geralTimer);
     this.state = { ...this.state, apertado: false };
     clearTimeout(this.floorTimer); clearTimeout(this.expiry);
     this.modo = 'parado'; this.geracao++;
     try { this.media.clear(); } catch { /* mídia já fechada */ }
   }
   async dispose() {
-    this.disposed = true; clearInterval(this.heartbeat); clearTimeout(this.retry); clearTimeout(this.avisoTimer);
+    this.disposed = true; clearInterval(this.heartbeat); clearTimeout(this.retry); clearTimeout(this.avisoTimer); clearTimeout(this.geralFim); clearTimeout(this.geralTimer);
+    if (this.geralHeld) Promise.resolve(this.hub.invoke('GeralLiberar')).catch(() => {});
     await this.end(); await this.hub.stop();
   }
 }
 export function uuid() { return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const n = Math.random() * 16 | 0; return (c === 'x' ? n : (n & 3) | 8).toString(16); }); }
+// Rádio para todos: os apps recebem a fala da agência como a de um "grupo" reservado (os grupos de verdade têm id positivo).
+export const RADIO_GERAL = -1;
 // Pedido de retorno vale por 2 h (o mesmo prazo do servidor).
 export const VALIDADE_RETORNO_MS = 2 * 60 * 60 * 1000;
 export function retornosValidos(lista, agora = Date.now()) {
