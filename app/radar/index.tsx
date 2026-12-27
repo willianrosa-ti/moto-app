@@ -18,6 +18,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { avisarAgenciaComunicacao } from '../../services/agenciaComunicacao';
 import { emitirAvisoRecebido } from '../../services/avisos';
 import { usePlano } from '../../services/plano';
+import { linkNavegacao } from '../../services/navegacao';
 import ChatColegas from '../../components/ChatColegas';
 import EvitaTeclado from '../../components/EvitaTeclado';
 import { useRadio } from '../../components/RadioProvider';
@@ -600,10 +601,7 @@ export default function Radar() {
   const endereco = corrida ? String((noDestino ? corrida.destino : corrida.busca) || '').trim() : '';
   const abrirNavegacao = async (app: 'waze' | 'maps') => {
     if (!endereco) return;
-    const q = encodeURIComponent(endereco);
-    // Endereços https: abrem o Waze ou o Google Maps quando instalados e, sem eles, a rota no navegador.
-    const url = app === 'waze' ? `https://waze.com/ul?q=${q}&navigate=yes` : `https://www.google.com/maps/dir/?api=1&destination=${q}`;
-    try { await Linking.openURL(url); }
+    try { await Linking.openURL(linkNavegacao(app, endereco, noDestino ? corrida?.pontoDestino : corrida?.pontoBusca)); }
     catch { Share.share({ message: endereco }).catch(() => {}); }
   };
 
