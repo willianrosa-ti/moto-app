@@ -2,21 +2,32 @@
 // Rádio pelo servidor (estilo Zello): a voz vai em pedaços de ~200 ms pela conexão já aberta com a API,
 // que repassa na hora para o outro lado. Não há ligação para montar: chamar → o outro lado atende sozinho → canal ativo.
 // media: abrir() prepara a saída de áudio (sem microfone); microfone(modo, aoPedaco) com modo 'parado' | 'pronto'
-// (microfone aberto, sem enviar) | 'enviando' e, ao parar de enviar, devolve o último pedaço; tocar(pedaco); fimFala(); clear().
+// (microfone aberto, guardando a voz sem enviar) | 'enviando' (sai primeiro o que foi guardado) e, ao parar de enviar,
+// devolve o último pedaço; tocar(pedaco); fimFala(); clear(). Opcional: destino(alvo, id) faz a voz sair direto do
+// microfone para o servidor (Android), sem passar por aqui; sem ele, cada pedaço chega em aoPedaco e é enviado daqui.
 export class RadioClient {
   // autoAtender(chamada): quem é chamado conecta sozinho, como num rádio (sem aceitar).
-  // bipe(tipo): toca o bipe do rádio ('falar' ao apertar, 'ouvir' quando o outro começa a falar);
-  // ao apertar, devolve quantos ms o microfone espera para o bipe não ir junto com a voz.
+  // bipe(tipo): toca o bipe do rádio ('falar' ao apertar, 'ouvir' quando o outro começa a falar). A fala não espera o bipe.
   // aoAlertar(chamada): quem é chamado recebeu um alerta (entre motoristas; no terceiro, conecta).
   // aoAlertaAvulso(alerta): alguém mandou um alerta pelo chat, sem abrir o rádio ({ id, de: pessoa, em }).
   constructor({ hub, config, media, update, invite = () => {}, id = uuid, autoAtender = () => false, bipe = () => 0, aoAlertar = () => {}, aoAlertaAvulso = () => {} }) {
     Object.assign(this, { hub, config, media, update, invite, id, autoAtender, bipe, aoAlertar, aoAlertaAvulso });
-    this.state = { chamada: null, eu: null, conectado: false, preparando: false, erro: '' };
+    // apertado: botão de falar seguro com o canal livre (a tela já mostra "falando" antes da resposta do servidor).
+    // retornos: pedidos de retorno em aberto ({ motoristaId, agenciaId, nome, em }). Na agência é a fila, por ordem de
+    // chegada; no motorista, o próprio pedido (lista vazia = sem pedido). O pedido é só um registro: não abre conversa,
+    // não ocupa o canal e não liga microfone.
+    this.state = { chamada: null, eu: null, conectado: false, preparando: false, erro: '', apertado: false, retornos: [] };
+    // O servidor guarda os pedidos de retorno (true). Servidor antigo (false): o pedido vai como alerta para a agência
+    // e a fila fica só neste aparelho. Nulo: ainda não se sabe.
+    this.retornoServidor = null;
     this.closed = new Set(); this.held = false; this.disposed = false;
+    // soltando: devolução da vez em andamento (microfone fechando + resposta do servidor). aperto: conta os toques no botão.
+    this.soltando = null; this.aperto = 0;
     this.modo = 'parado'; this.micFila = Promise.resolve(); this.geracao = 0; this.seq = 0; this.avisoMs = 2000;
     hub.on('RadioEstado', e => this.receive(e));
     hub.on('RadioVoz', v => this.ouvir(v));
-    hub.on('RadioAlertaAvulso', a => { if (!this.disposed) this.aoAlertaAvulso(a); });
+    hub.on('RadioAlertaAvulso', a => { if (this.disposed) return; this.retornoPorAlerta(a); this.aoAlertaAvulso(a); });
+    hub.on('RadioRetornos', lista => this.receberRetornos(lista));
     hub.onreconnecting(() => this.offline());
     hub.onreconnected(() => { this.emit({ conectado: true }); this.sincronizar(); });
     hub.onclose(() => { this.offline(); if (!this.disposed) this.retry = setTimeout(() => this.start(), 4000); });
@@ -40,6 +51,63 @@ export class RadioClient {
   // Conversa em andamento (ex.: o rádio nativo do Android atendeu com o app fechado): a tela abre no mesmo estado.
   async sincronizar() {
     try { const atual = await this.hub.invoke('Atual'); if (atual) this.receive(atual); } catch { /* servidor antigo */ }
+    try { this.receberRetornos(await this.hub.invoke('Retornos')); }
+    catch (e) { if (metodoAusente(e)) this.retornoServidor = false; }
+  }
+  receberRetornos(lista) {
+    if (this.disposed) return;
+    this.retornoServidor = true;
+    this.emit({ retornos: Array.isArray(lista) ? lista : [] });
+  }
+  // Fila guardada neste aparelho (só com o servidor antigo, que não guarda os pedidos).
+  restaurarRetornos(lista) {
+    if (this.disposed || this.retornoServidor === true || !Array.isArray(lista)) return;
+    this.emit({ retornos: retornosValidos(lista) });
+  }
+  // Servidor antigo: o alerta que o motorista manda para a agência é o pedido de retorno dele.
+  retornoPorAlerta(a) {
+    if (this.retornoServidor !== false || this.state.eu?.perfil !== 'Agencia' || a?.de?.perfil !== 'Motorista') return;
+    if (this.state.retornos.some(r => r.motoristaId === a.de.id)) return;
+    this.emit({ retornos: [...retornosValidos(this.state.retornos), { motoristaId: a.de.id, agenciaId: a.de.agenciaId, nome: a.de.nome, em: a.em || new Date().toISOString() }] });
+  }
+  // Motorista: pede que a agência o chame. Devolve o pedido; vários toques não criam outro.
+  async solicitarRetorno() {
+    const eu = this.state.eu;
+    if (!this.state.conectado || !eu) throw new Error('Rádio sem conexão. Aguarde a reconexão.');
+    if (eu.perfil !== 'Motorista') throw new Error('Só o motorista solicita o retorno da agência.');
+    const aberto = this.state.retornos.find(r => r.motoristaId === eu.id);
+    if (aberto) return aberto;
+    if (this.retornoServidor !== false) {
+      try {
+        const pedido = await this.hub.invoke('SolicitarRetorno');
+        this.retornoServidor = true;
+        if (pedido && !this.state.retornos.some(r => r.motoristaId === pedido.motoristaId)) this.emit({ retornos: [pedido] });
+        return pedido;
+      } catch (e) {
+        if (!metodoAusente(e)) throw new Error(cleanError(e, 'Não foi possível enviar a solicitação.'));
+        this.retornoServidor = false;
+      }
+    }
+    await this.alertarAvulso('Agencia', eu.agenciaId);
+    const pedido = { motoristaId: eu.id, agenciaId: eu.agenciaId, nome: eu.nome, em: new Date().toISOString() };
+    this.emit({ retornos: [pedido] });
+    return pedido;
+  }
+  async cancelarRetorno() {
+    if (this.retornoServidor) {
+      try { await this.hub.invoke('CancelarRetorno'); }
+      catch (e) { throw new Error(cleanError(e, 'Não foi possível cancelar a solicitação.')); }
+    }
+    const eu = this.state.eu;
+    this.emit({ retornos: this.state.retornos.filter(r => r.motoristaId !== eu?.id) });
+  }
+  // Agência: tira o pedido da fila sem chamar.
+  async dispensarRetorno(motoristaId) {
+    if (this.retornoServidor) {
+      try { await this.hub.invoke('DispensarRetorno', motoristaId); }
+      catch (e) { throw new Error(cleanError(e, 'Não foi possível dispensar a solicitação.')); }
+    }
+    this.emit({ retornos: this.state.retornos.filter(r => r.motoristaId !== motoristaId) });
   }
   async call(perfil, id) {
     if (this.state.chamada || this.state.preparando) return;
@@ -81,7 +149,7 @@ export class RadioClient {
     if (c?.status === 'Tocando' && c.destino.chave === this.state.eu?.chave) this.accept(true);
   }
   tocarBipe(tipo) {
-    try { return Math.max(0, Number(this.bipe(tipo)) || 0); } catch { return 0; }
+    try { this.bipe(tipo); } catch { /* sem som */ }
   }
   receive(e) {
     if (this.disposed || this.closed.has(e.id) || !this.state.eu) return;
@@ -110,6 +178,9 @@ export class RadioClient {
       if (this.autoAtender(e)) this.accept(true);
     }
     if (e.status === 'Ativa') {
+      // A agência retornou e o motorista conectou: o pedido dele está atendido (o servidor novo já avisa sozinho).
+      if (this.retornoServidor !== true && e.origem.perfil === 'Agencia' && e.destino.perfil === 'Motorista' && this.state.retornos.some(r => r.motoristaId === e.destino.id))
+        this.emit({ retornos: this.state.retornos.filter(r => r.motoristaId !== e.destino.id) });
       // Saída de áudio (alto-falante/fone) abre uma vez por conversa; o microfone só ao apertar.
       if (!this.aberto) {
         this.aberto = true;
@@ -132,12 +203,24 @@ export class RadioClient {
     const atual = this.state.chamada;
     if (this.held || atual?.status !== 'Ativa') return;
     this.held = true;
-    // Canal livre: toca o bipe e só envia a voz depois dele, como num rádio comunicador.
-    const livre = !atual.falante || !atual.falaAte || Date.parse(atual.falaAte) <= Date.now();
-    this.micLiberadoEm = livre ? Date.now() + this.tocarBipe('falar') : 0;
-    // O microfone já abre durante o bipe, sem enviar nada.
+    const aperto = ++this.aperto;
+    // Canal livre: toca o bipe e o botão já fica "falando". O microfone abre na hora e guarda a voz; quando o
+    // servidor der a vez, sai primeiro o que foi dito (o começo da fala não se perde).
+    // A vez que eu mesmo acabei de soltar também é canal livre: o servidor leva uma fração de segundo para confirmar a
+    // devolução e, nesse intervalo, apertar de novo ficava sem o bipe.
+    const outroFalando = !!atual.falante && atual.falante !== this.state.eu?.chave && !!atual.falaAte && Date.parse(atual.falaAte) > Date.now();
+    if (!outroFalando) { this.tocarBipe('falar'); this.emit({ apertado: true }); }
     this.applyFloor();
     try {
+      // A devolução da fala anterior chega ao servidor antes do novo pedido (ele recusa o pedido de quem ainda está
+      // com a vez). A espera tem limite: uma resposta que não vem não prende o botão.
+      const devolucao = this.soltando;
+      if (devolucao) {
+        await Promise.race([devolucao, new Promise(resolve => setTimeout(resolve, 2500))]);
+        if (this.soltando === devolucao) { this.soltando = null; this.applyFloor(); }
+        // Soltou de novo (ou a conversa acabou) enquanto esperava: nada a pedir.
+        if (!this.held || aperto !== this.aperto || this.state.chamada?.id !== atual.id) return;
+      }
       const e = await this.hub.invoke('Acao', atual.id, 'PedirFala');
       this.receive(e);
       // Soltar antes da resposta nunca pode transmitir.
@@ -146,22 +229,30 @@ export class RadioClient {
   }
   async release() {
     this.held = false;
-    // O último pedaço da fala sai antes de liberar a vez.
-    await this.applyFloor();
-    const c = this.state.chamada;
-    if (c && this.state.conectado) try { this.receive(await this.hub.invoke('Acao', c.id, 'LiberarFala')); } catch { /* microfone já fechado */ }
+    // Uma devolução por vez, na ordem; quem apertar de novo espera por ela antes de pedir a vez.
+    const anterior = this.soltando;
+    const esta = this.soltando = (async () => {
+      if (anterior) await anterior;
+      // O último pedaço da fala sai antes de liberar a vez.
+      await this.applyFloor();
+      const c = this.state.chamada;
+      if (c && this.state.conectado) try { this.receive(await this.hub.invoke('Acao', c.id, 'LiberarFala')); } catch { /* microfone já fechado */ }
+    })().catch(() => {});
+    await esta;
+    if (this.soltando === esta) { this.soltando = null; this.applyFloor(); }
   }
   applyFloor() {
-    clearTimeout(this.floorTimer); clearTimeout(this.bipeTimer);
+    clearTimeout(this.floorTimer);
     const c = this.state.chamada;
     const remaining = c?.falaAte ? Date.parse(c.falaAte) - Date.now() : 0;
     const valid = c?.status === 'Ativa' && remaining > 0 && this.state.conectado;
-    const minhaVez = Boolean(valid && this.held && c.falante === this.state.eu?.chave);
-    const esperaBipe = minhaVez ? (this.micLiberadoEm || 0) - Date.now() : 0;
-    if (esperaBipe > 0) this.bipeTimer = setTimeout(() => this.applyFloor(), esperaBipe);
+    // Com uma devolução em andamento, a vez que ainda aparece como minha é a que está sendo devolvida: o microfone
+    // só guarda a voz ("pronto") até o servidor dar a vez nova.
+    const minhaVez = Boolean(valid && this.held && !this.soltando && c.falante === this.state.eu?.chave);
     // Cada fala vai até 30 s (o servidor corta no mesmo tempo).
     if (remaining > 0) this.floorTimer = setTimeout(() => { this.held = false; this.applyFloor(); }, Math.min(remaining + 10, 30010));
-    const modo = minhaVez && esperaBipe <= 0 ? 'enviando' : this.held && c?.status === 'Ativa' && this.state.conectado ? 'pronto' : 'parado';
+    if (!this.held && this.state.apertado) this.emit({ apertado: false });
+    const modo = minhaVez ? 'enviando' : this.held && c?.status === 'Ativa' && this.state.conectado ? 'pronto' : 'parado';
     return this.microfone(modo);
   }
   // As trocas de modo do microfone acontecem uma de cada vez, na ordem; um modo já superado por outro
@@ -172,6 +263,7 @@ export class RadioClient {
     const id = this.state.chamada?.id, geracao = this.geracao;
     this.micFila = this.micFila.then(async () => {
       if (geracao !== this.geracao || modo !== this.modo) return;
+      if (modo === 'enviando' && id) this.media.destino?.('Voz', id, 0);
       const ultimo = await this.media.microfone(modo, p => this.enviarVoz(id, p));
       if (geracao !== this.geracao) { if (modo !== 'parado') await this.media.microfone('parado', () => {}); return; }
       if (ultimo) this.enviarVoz(id, ultimo);
@@ -209,8 +301,9 @@ export class RadioClient {
     if (c) this.avisoBreve(this.state.erro);
   }
   cleanup() {
-    this.held = false; this.micLiberadoEm = 0; this.aberto = false; this.atendendo = null;
-    clearTimeout(this.floorTimer); clearTimeout(this.expiry); clearTimeout(this.bipeTimer);
+    this.held = false; this.aberto = false; this.atendendo = null; this.soltando = null;
+    this.state = { ...this.state, apertado: false };
+    clearTimeout(this.floorTimer); clearTimeout(this.expiry);
     this.modo = 'parado'; this.geracao++;
     try { this.media.clear(); } catch { /* mídia já fechada */ }
   }
@@ -220,4 +313,12 @@ export class RadioClient {
   }
 }
 export function uuid() { return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const n = Math.random() * 16 | 0; return (c === 'x' ? n : (n & 3) | 8).toString(16); }); }
+// Pedido de retorno vale por 2 h (o mesmo prazo do servidor).
+export const VALIDADE_RETORNO_MS = 2 * 60 * 60 * 1000;
+export function retornosValidos(lista, agora = Date.now()) {
+  return (Array.isArray(lista) ? lista : []).filter(r => r && Number.isFinite(r.motoristaId) && agora - Date.parse(r.em) < VALIDADE_RETORNO_MS)
+    .sort((x, y) => Date.parse(x.em) - Date.parse(y.em));
+}
+// Servidor que ainda não tem o método pedido (API antiga).
+function metodoAusente(e) { return /does not exist|n[aã]o existe|unknown hub method|method not found/i.test(e?.message || ''); }
 export function cleanError(e, padrao = 'Não foi possível conectar o rádio.') { return (e?.message || padrao).replace(/^.*HubException:\s*/, ''); }

@@ -9,6 +9,8 @@ import type { MidiaRadio, ModoMicrofone, PedacoVoz } from './RadioClient';
 // app fechado; sem ele (versão antiga do módulo), a tela cuida disso como antes.
 type RadioVozNativo = {
   microfone(modo: ModoMicrofone): Promise<PedacoVoz | null>;
+  // Voz direto do microfone para a conexão do rádio, sem passar por esta tela (alvo vazio desliga).
+  destinoVoz?(alvo: string, chave: string, falaFixa: number): void;
   tocar(fala: number, codec: string, dados: string): void;
   fimFala(): void;
   parar(): void;
@@ -35,6 +37,13 @@ export const radioMedia: MidiaRadio = {
     }
     // Com o app aberto, já pede o microfone: a primeira fala não espera pela permissão.
     if (AppState.currentState === 'active') permitirMicrofone().catch(() => {});
+  },
+  // A voz vai do microfone direto para a conexão do rádio (as duas pontas são nativas): não depende mais de a tela
+  // estar livre para repassar cada pedaço. Falso: versão antiga do módulo, a tela continua repassando.
+  destino(alvo, chave, fala = 0) {
+    if (!radioNativoDisponivel || typeof nativo?.destinoVoz !== 'function') return false;
+    nativo.destinoVoz(alvo || '', chave === undefined || chave === null ? '' : String(chave), fala);
+    return !!alvo;
   },
   async microfone(modo, fn) {
     aoPedaco = fn;

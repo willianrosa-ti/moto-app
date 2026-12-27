@@ -19,6 +19,8 @@ import java.util.concurrent.TimeUnit;
 // guardados no começo de cada fala. Usado pelo rádio nativo (serviço, mesmo com o app fechado).
 public final class RadioVozPlayer extends Thread {
     private static final int TAXA_SAIDA = 48000, TAXA_PCMU = 8000, RESERVA_MS = 250;
+    // Rede engasgada: depois de um buraco, junta de novo a reserva antes de continuar (no máximo ESPERA_MAXIMA_MS).
+    private static final int FOLGA_MS = 60, ESPERA_MAXIMA_MS = 500;
 
     static int muLawParaLinear(int valor) {
         int u = ~valor & 0xFF;
@@ -51,6 +53,15 @@ public final class RadioVozPlayer extends Thread {
     private int canais = 1;
     private int taxaDecodificador = TAXA_SAIDA;
     private int msEspera;
+    // Quando o que já foi entregue ao alto-falante termina de tocar, e quando o primeiro pedaço em espera chegou.
+    private long fimPrevisto;
+    private long inicioEspera;
+    // Diagnóstico: a voz chegou a sair no alto-falante, ou a saída de áudio não abriu.
+    private volatile boolean tocou;
+    private volatile boolean semSaida;
+
+    public boolean tocou() { return tocou; }
+    public boolean semSaida() { return semSaida; }
 
     public RadioVozPlayer() {
         super("RadioVozReproducao");
@@ -89,6 +100,7 @@ public final class RadioVozPlayer extends Thread {
                         if (!espera.isEmpty()) {
                             if (!tocando) saida.play();
                             tocando = true;
+                            tocou = true;
                             escrever(saida);
                         }
                         if (tocando) {
@@ -107,11 +119,23 @@ public final class RadioVozPlayer extends Thread {
                         fecharDecodificador();
                     }
                 }
-                if (!tocando && !espera.isEmpty() && (msEspera >= RESERVA_MS || fimRecebido || SystemClock.elapsedRealtime() - inicio > 600)) {
+                long agora = SystemClock.elapsedRealtime();
+                if (!tocando && !espera.isEmpty() && (msEspera >= RESERVA_MS || fimRecebido || agora - inicio > 600)) {
                     saida.play();
                     tocando = true;
+                    tocou = true;
+                    fimPrevisto = agora;
                 }
-                if (tocando && !espera.isEmpty()) escrever(saida);
+                if (tocando && !espera.isEmpty()) {
+                    // O que tinha chegado acabou de tocar e a rede atrasou o pedaço seguinte: em vez de tocar cada pedaço
+                    // atrasado com um buraco no meio (o som picotava), junta a reserva de novo e segue sem falhas.
+                    boolean secou = agora > fimPrevisto + FOLGA_MS;
+                    boolean juntando = secou && !fimRecebido && msEspera < RESERVA_MS && agora - inicioEspera < ESPERA_MAXIMA_MS;
+                    if (!juntando) {
+                        fimPrevisto = Math.max(fimPrevisto, agora) + msEspera;
+                        escrever(saida);
+                    }
+                }
                 // Fala encerrada: o AudioTrack termina de tocar o que já recebeu e para.
                 if (tocando && fimRecebido && espera.isEmpty()) {
                     saida.stop();
@@ -122,6 +146,7 @@ public final class RadioVozPlayer extends Thread {
             // Rádio encerrado.
         } catch (Exception ignorado) {
             // Saída de áudio indisponível.
+            semSaida = true;
         } finally {
             fecharDecodificador();
             if (saida != null) {
@@ -159,6 +184,7 @@ public final class RadioVozPlayer extends Thread {
 
     private void guardar(short[] pcm) {
         if (pcm.length == 0) return;
+        if (espera.isEmpty()) inicioEspera = SystemClock.elapsedRealtime();
         espera.add(pcm);
         msEspera += pcm.length * 1000 / TAXA_SAIDA;
     }

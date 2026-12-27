@@ -37,12 +37,22 @@ import java.util.concurrent.TimeUnit;
 // O formato é o mesmo do navegador e do painel (services/radio/formatoVoz.js).
 public class RadioVozModule extends ReactContextBaseJavaModule {
     private static final int TAXA_PCMU = 8000, PEDACO_MS = 200;
+    // Antes da vez chegar (modo "pronto"), guarda até 3 s de voz (quadros de 20 ms).
+    private static final int RESERVA_QUADROS = 150;
     private static final Object NADA = new Object();
 
     private final ReactApplicationContext contexto;
     private Captura captura;
     private RadioVozPlayer reproducao;
     private int fala;
+    // Destino da voz: o método do servidor ("Voz", da conversa, ou "GrupoVoz"), a conversa ou o grupo e, no grupo, o
+    // número da fala que o servidor deu. Com destino, cada pedaço vai do microfone direto para a conexão do rádio
+    // (RadioNucleo), sem passar pela tela: a voz não atrasa nem picota quando a tela está ocupada desenhando.
+    // Sem destino (nulo), os pedaços vão para a tela enviar, como antes.
+    private volatile String destinoAlvo;
+    private volatile Object destinoChave;
+    private volatile int destinoFala;
+    private final java.util.concurrent.atomic.AtomicInteger sequencia = new java.util.concurrent.atomic.AtomicInteger();
 
     public RadioVozModule(ReactApplicationContext contexto) {
         super(contexto);
@@ -54,8 +64,9 @@ public class RadioVozModule extends ReactContextBaseJavaModule {
         return "RadioVoz";
     }
 
-    // modo: "parado" (fecha o microfone), "pronto" (microfone aberto, sem enviar) ou "enviando".
-    // Ao deixar de enviar, devolve o último pedaço da fala, para ele sair antes de liberar a vez.
+    // modo: "parado" (fecha o microfone), "pronto" (microfone aberto, guardando a voz sem enviar) ou "enviando"
+    // (sai primeiro o que foi guardado, depois ao vivo). Ao deixar de enviar, devolve o último pedaço da fala, para
+    // ele sair antes de liberar a vez.
     @ReactMethod
     public void microfone(String modo, Promise promise) {
         try {
@@ -86,6 +97,40 @@ public class RadioVozModule extends ReactContextBaseJavaModule {
         }
     }
 
+    // alvo vazio: volta a mandar os pedaços para a tela. chave: id da conversa (texto) ou do grupo (número).
+    // falaFixa: no grupo, o número da fala dado pelo servidor; 0 usa a contagem deste microfone (conversa).
+    @ReactMethod
+    public void destinoVoz(String alvo, String chave, int falaFixa) {
+        if (alvo == null || alvo.isEmpty() || chave == null || chave.isEmpty()) {
+            destinoAlvo = null;
+            destinoChave = null;
+            destinoFala = 0;
+            return;
+        }
+        Object novaChave = chave;
+        if ("GrupoVoz".equals(alvo)) {
+            try {
+                novaChave = Integer.valueOf(Integer.parseInt(chave));
+            } catch (NumberFormatException erro) {
+                destinoAlvo = null;
+                return;
+            }
+        }
+        destinoChave = novaChave;
+        destinoFala = falaFixa;
+        destinoAlvo = alvo;
+    }
+
+    // Verdadeiro: o pedaço foi direto para a conexão do rádio. Falso: sem destino, quem envia é a tela.
+    private boolean enviarDireto(int falaAtual, String codec, byte[] dados) {
+        String alvo = destinoAlvo;
+        Object chave = destinoChave;
+        if (alvo == null || chave == null) return false;
+        int numero = destinoFala != 0 ? destinoFala : falaAtual;
+        RadioNucleo.obter(contexto).enviarVoz(alvo, chave, numero, sequencia.getAndIncrement(), codec, Base64.encodeToString(dados, Base64.NO_WRAP));
+        return true;
+    }
+
     @ReactMethod
     public void tocar(int falaRecebida, String codec, String dados) {
         byte[] bytes;
@@ -112,6 +157,9 @@ public class RadioVozModule extends ReactContextBaseJavaModule {
         Captura atual = captura;
         captura = null;
         if (atual != null) atual.descartar();
+        destinoAlvo = null;
+        destinoChave = null;
+        destinoFala = 0;
         RadioVozPlayer r = reproducao;
         reproducao = null;
         if (r != null) r.encerrar();
@@ -187,7 +235,9 @@ public class RadioVozModule extends ReactContextBaseJavaModule {
     }
 
     private void emitir(int falaAtual, String codec, byte[] dados) {
-        if (dados.length == 0 || !contexto.hasActiveReactInstance()) return;
+        if (dados.length == 0) return;
+        if (enviarDireto(falaAtual, codec, dados)) return;
+        if (!contexto.hasActiveReactInstance()) return;
         contexto.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class)
             .emit("RadioVozPedaco", pedaco(falaAtual, codec, dados));
     }
@@ -200,10 +250,19 @@ public class RadioVozModule extends ReactContextBaseJavaModule {
         return mapa;
     }
 
-    private static Object fechar(Codificador codificador, int falaAtual) {
+    private void codificar(Codificador codificador, int falaAtual, short[] pcm, int amostras) {
+        codificador.codificar(pcm, amostras);
+        if (codificador.milissegundos() >= PEDACO_MS) emitir(falaAtual, codificador.nome(), codificador.retirar());
+    }
+
+    // Último pedaço da fala. Com destino, sai direto para o servidor (antes de a tela liberar a vez: a ordem na
+    // conexão é a mesma) e a tela não recebe nada; sem destino, volta para a tela enviar.
+    private Object fechar(Codificador codificador, int falaAtual) {
         if (codificador == null) return NADA;
         byte[] resto = codificador.fechar();
-        return resto.length == 0 ? NADA : pedaco(falaAtual, codificador.nome(), resto);
+        if (resto.length == 0) return NADA;
+        if (enviarDireto(falaAtual, codificador.nome(), resto)) return NADA;
+        return pedaco(falaAtual, codificador.nome(), resto);
     }
 
     // Opus pelo MediaCodec existe a partir do Android 10; antes disso a voz vai em μ-law.
@@ -315,6 +374,8 @@ public class RadioVozModule extends ReactContextBaseJavaModule {
             aberta.countDown();
 
             short[] quadro = new short[taxa / 50];
+            // A voz desde o toque no botão até o servidor dar a vez: nada do começo da fala se perde.
+            ArrayDeque<short[]> reserva = new ArrayDeque<>();
             Codificador codificador = null;
             int falaAtual = 0;
             try {
@@ -329,12 +390,20 @@ public class RadioVozModule extends ReactContextBaseJavaModule {
                             codificador = null;
                         }
                         falaAtual = pedida;
-                        if (falaAtual != 0) codificador = novoCodificador(nomeOpus, taxa);
+                        if (falaAtual != 0) {
+                            codificador = novoCodificador(nomeOpus, taxa);
+                            // A vez chegou: sai primeiro o que a pessoa disse enquanto esperava.
+                            for (short[] guardado; (guardado = reserva.poll()) != null; ) codificar(codificador, falaAtual, guardado, guardado.length);
+                        }
                     }
-                    // Enquanto o bipe toca (modo "pronto"), o som do microfone é descartado.
-                    if (codificador == null || lidos == 0) continue;
-                    codificador.codificar(quadro, lidos);
-                    if (codificador.milissegundos() >= PEDACO_MS) emitir(falaAtual, codificador.nome(), codificador.retirar());
+                    if (lidos == 0) continue;
+                    if (codificador == null) {
+                        // Modo "pronto": guarda (no máximo os últimos 3 s) em vez de enviar.
+                        reserva.add(java.util.Arrays.copyOf(quadro, lidos));
+                        if (reserva.size() > RESERVA_QUADROS) reserva.poll();
+                        continue;
+                    }
+                    codificar(codificador, falaAtual, quadro, lidos);
                 }
             } catch (Exception ignorado) {
                 // Libera o microfone abaixo.

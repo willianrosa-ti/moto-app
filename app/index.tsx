@@ -14,6 +14,7 @@ import {
   ScrollView,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { guardarPlano } from '../services/plano';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -139,6 +140,8 @@ export default function LoginMotorista() {
       await salvarSessao(dados);
       await AsyncStorage.setItem('nomeMotorista', dados.motorista.nome || '');
       await AsyncStorage.setItem('idMotorista', String(dados.motorista.id));
+      await AsyncStorage.setItem('placaMotorista', dados.motorista.placa || placa.trim().toUpperCase());
+      await guardarPlano(dados.agencia?.planoAssinatura);
       await AsyncStorage.setItem(
         'manterConectadoMotorista',
         manterConectado ? 'true' : 'false'

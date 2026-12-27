@@ -1,337 +1,96 @@
 import { motoristaFetch } from '../../services/motoristaApi';
-import React, { useState, useEffect } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, ScrollView, ActivityIndicator, StatusBar } from 'react-native';
-import { useRouter } from 'expo-router';
+import React, { useEffect, useState } from 'react';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import TelaInterna from '../../components/TelaInterna';
+import { CANTOS, fontes, moeda, texto, useWr } from '../../components/wr';
 
-const mesesDoAno = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+const MESES = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+const PERIODOS = [['hoje', 'Hoje'], ['semana', 'Semana'], ['mes', 'Mês']] as const;
+type Periodo = typeof PERIODOS[number][0];
+type Horario = { hora: string; valor: number; corridas: number };
+type Dados = { consulta: string; totalGanho: number; totalCorridas: number; horarios: Horario[]; erro?: boolean };
 
-
-const API_BASE = 'https://motoapp-bwadauh0dbcqbubb.centralus-01.azurewebsites.net';
-const COR_PRIMARIA_PADRAO = '#28a745';
-const COR_SECUNDARIA_PADRAO = '#00c853';
-
-type TemaAgencia = {
-  nome: string;
-  corPrimaria: string;
-  corSecundaria: string;
-  corFonteCabecalho: string;
-};
-
-const TEMA_AGENCIA_PADRAO: TemaAgencia = {
-  nome: 'Agência',
-  corPrimaria: COR_PRIMARIA_PADRAO,
-  corSecundaria: COR_SECUNDARIA_PADRAO,
-  corFonteCabecalho: '#ffffff',
-};
-
-
+// Financeiro do motorista: ganhos, corridas concluídas e os horários de maior faturamento, por Hoje, Semana ou Mês.
 export default function FinanceiroMotorista() {
-  const navegar = useRouter();
-  const [filtro, setFiltro] = useState<'hoje' | 'semana' | 'mes'>('hoje');
-  const [mesSelecionado, setMesSelecionado] = useState(new Date().getMonth()); // 0 a 11
-  const [carregando, setCarregando] = useState(true);
-  const [temaAgencia, setTemaAgencia] = useState<TemaAgencia>(TEMA_AGENCIA_PADRAO);
-
-  // Estado para armazenar os dados que virão da API
-  const [dadosFinanceiros, setDadosFinanceiros] = useState({
-    totalGanho: 0,
-    totalCorridas: 0,
-    melhoresHorarios: [] as { hora: string; valor: number; corridas: number }[]
-  });
-
-
-  const carregarTemaAgenciaSalvo = async () => {
-    try {
-      const [nome, corPrimaria, corSecundaria, corFonteCabecalho] = await Promise.all([
-        AsyncStorage.getItem('nomeAgencia'),
-        AsyncStorage.getItem('corAgenciaPrimaria'),
-        AsyncStorage.getItem('corAgenciaSecundaria'),
-        AsyncStorage.getItem('corFonteCabecalhoAgencia'),
-      ]);
-
-      setTemaAgencia({
-        nome: nome?.trim() || TEMA_AGENCIA_PADRAO.nome,
-        corPrimaria: corPrimaria?.trim() || TEMA_AGENCIA_PADRAO.corPrimaria,
-        corSecundaria: corSecundaria?.trim() || TEMA_AGENCIA_PADRAO.corSecundaria,
-        corFonteCabecalho: corFonteCabecalho?.trim() || TEMA_AGENCIA_PADRAO.corFonteCabecalho,
-      });
-    } catch (erro) {
-      console.log('Erro ao carregar identidade visual da agência:', erro);
-    }
-  };
-
-  // Função REAL para buscar os dados no C#
-  const buscarDadosFinanceiros = async () => {
-    setCarregando(true);
-    
-    try {
-      // 1. Pega o token de segurança salvo no celular durante o Login
-      const token = await AsyncStorage.getItem('tokenMotorista'); 
-      
-      if (!token) {
-        console.log("Acesso negado: Token não encontrado.");
-        setCarregando(false);
-        // Opcional: navegar.replace('/Login') se quiser forçar a saída
-        return;
-      }
-
-      // 2. Prepara a rota da API. 
-      // ⚠️ ATENÇÃO: No Expo, 'localhost' não funciona. Troque "192.168.X.X" pelo IP IPv4 do seu computador na rede Wi-Fi!
-      // O mês no JavaScript vai de 0 a 11, mas para o C# mandamos de 1 a 12.
-      const mesParaEnviar = mesSelecionado + 1; 
-
-      // A rota limpa e direta para a sua API
-      const url = `${API_BASE}/api/Motorista/financeiro?filtro=${filtro}&mes=${mesParaEnviar}`;
-
-      // 3. Faz a chamada passando o Token no cabeçalho
-      const resposta = await motoristaFetch(url, {
-        method: 'GET',
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json'
-        }
-      });
-
-      if (resposta.ok) {
-        const dadosReais = await resposta.json();
-        
-        // --- INÍCIO DA ALTERAÇÃO ---
-        // Pega os horários recebidos
-        const horariosRecebidos = dadosReais.melhoresHorarios || [];
-        
-        // 1. Ordena do maior valor para o menor valor
-        // 2. Pega apenas os 6 primeiros (slice)
-        // 3. Reordena pela hora para o gráfico ficar em ordem de tempo da esquerda pra direita
-        const top6Horarios = horariosRecebidos
-          .sort((a: any, b: any) => b.valor - a.valor)
-          .slice(0, 6)
-          .sort((a: any, b: any) => a.hora.localeCompare(b.hora));
-        // --- FIM DA ALTERAÇÃO ---
-
-        // 4. Injeta os dados do banco na tela limitados aos 6 melhores!
-        setDadosFinanceiros({
-          totalGanho: dadosReais.totalGanho || 0,
-          totalCorridas: dadosReais.totalCorridas || 0,
-          melhoresHorarios: top6Horarios
-        });
-      } else {
-        console.log("Erro na resposta da API. Status:", resposta.status);
-      }
-
-    } catch (erro) {
-      console.error("Não foi possível conectar ao servidor:", erro);
-    } finally {
-      setCarregando(false);
-    }
-  };
+  const { c } = useWr();
+  const t = texto(c);
+  const [periodo, setPeriodo] = useState<Periodo>('hoje');
+  const [mes, setMes] = useState(new Date().getMonth()); // 0 a 11
+  const [resultado, setResultado] = useState<Dados | null>(null);
+  const consulta = `${periodo}|${mes}`;
+  const dados = resultado?.consulta === consulta ? resultado : null;
 
   useEffect(() => {
-    carregarTemaAgenciaSalvo();
-  }, []);
+    let ativo = true;
+    const chave = `${periodo}|${mes}`;
+    (async () => {
+      try {
+        const resposta = await motoristaFetch(`/api/Motorista/financeiro?filtro=${periodo}&mes=${mes + 1}`);
+        if (!resposta.ok) throw new Error();
+        const reais = await resposta.json();
+        // Os seis horários de maior faturamento, na ordem do dia.
+        const horarios: Horario[] = [...(reais.melhoresHorarios || [])].sort((a: Horario, b: Horario) => b.valor - a.valor).slice(0, 6).sort((a: Horario, b: Horario) => a.hora.localeCompare(b.hora));
+        if (ativo) setResultado({ consulta: chave, totalGanho: reais.totalGanho || 0, totalCorridas: reais.totalCorridas || 0, horarios });
+      } catch { if (ativo) setResultado({ consulta: chave, totalGanho: 0, totalCorridas: 0, horarios: [], erro: true }); }
+    })();
+    return () => { ativo = false; };
+  }, [periodo, mes]);
 
-  useEffect(() => {
-    // Sempre que o filtro ('hoje', 'semana', 'mes') ou o mês mudar, busca no banco de novo
-    buscarDadosFinanceiros();
-  }, [filtro, mesSelecionado]);
-
-  const mudarMes = (direcao: number) => {
-    let novoMes = mesSelecionado + direcao;
-    if (novoMes > 11) novoMes = 0;
-    if (novoMes < 0) novoMes = 11;
-    setMesSelecionado(novoMes);
-  };
-
-  // Encontra o maior valor para calcular a altura das barras do gráfico
-  const maiorValorGrafico = dadosFinanceiros.melhoresHorarios.length > 0 
-    ? Math.max(...dadosFinanceiros.melhoresHorarios.map(h => h.valor)) 
-    : 1;
-
+  const maior = Math.max(...(dados?.horarios || []).map(h => h.valor), 1);
   return (
-    <SafeAreaView
-      style={[styles.safeArea, { backgroundColor: temaAgencia.corPrimaria }]}
-      edges={['top', 'left', 'right']}
-    >
-      <StatusBar backgroundColor={temaAgencia.corPrimaria} barStyle="light-content" />
-      <View style={styles.container}>
-      {/* CABEÇALHO */}
-      <View style={[styles.cabecalho, { backgroundColor: temaAgencia.corPrimaria }]}>
-        <TouchableOpacity style={styles.botaoVoltar} onPress={() => navegar.back()}>
-          <Ionicons name="arrow-back" size={30} color={temaAgencia.corFonteCabecalho}/>
-        </TouchableOpacity>
-        <Text style={[styles.tituloCabecalho, { color: temaAgencia.corFonteCabecalho }]}>MEU FINANCEIRO</Text>
-        <View style={{ width: 24 }}/>{/* Espaçador para centralizar o título */}
+    <TelaInterna titulo="Financeiro">
+      <View style={[s.segmentos, { backgroundColor: c.campo }]} accessibilityRole="tablist">
+        {PERIODOS.map(([id, rotulo]) => (
+          <Pressable key={id} accessibilityRole="tab" accessibilityState={{ selected: periodo === id }} onPress={() => setPeriodo(id)} style={[s.segmento, periodo === id && { backgroundColor: c.painel }]}>
+            <Text style={[s.textoSegmento, { color: periodo === id ? c.tinta : c.suave }, periodo === id && { fontFamily: fontes.negrito }]}>{rotulo}</Text>
+          </Pressable>
+        ))}
       </View>
-
-      <ScrollView contentContainerStyle={styles.conteudo}>
-        
-        {/* ABAS DE FILTRO */}
-        <View style={styles.containerAbas}>
-          <TouchableOpacity style={[styles.aba, filtro === 'hoje' && styles.abaAtiva]} onPress={() => setFiltro('hoje')}>
-            <Text style={[styles.textoAba, filtro === 'hoje' && styles.textoAbaAtivo, filtro === 'hoje' && { color: temaAgencia.corPrimaria }]}>Hoje</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={[styles.aba, filtro === 'semana' && styles.abaAtiva]} onPress={() => setFiltro('semana')}>
-            <Text style={[styles.textoAba, filtro === 'semana' && styles.textoAbaAtivo, filtro === 'semana' && { color: temaAgencia.corPrimaria }]}>Semana</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={[styles.aba, filtro === 'mes' && styles.abaAtiva]} onPress={() => setFiltro('mes')}>
-            <Text style={[styles.textoAba, filtro === 'mes' && styles.textoAbaAtivo, filtro === 'mes' && { color: temaAgencia.corPrimaria }]}>Mês</Text>
-          </TouchableOpacity>
+      {periodo === 'mes' && (
+        <View style={s.mes}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Mês anterior" hitSlop={12} onPress={() => setMes(m => (m + 11) % 12)}><Ionicons name="chevron-back" size={24} color={c.tinta} /></Pressable>
+          <Text style={[t.rotulo, { fontSize: 17 }]}>{MESES[mes]}</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel="Próximo mês" hitSlop={12} onPress={() => setMes(m => (m + 1) % 12)}><Ionicons name="chevron-forward" size={24} color={c.tinta} /></Pressable>
         </View>
-
-        {/* SELETOR DE MÊS (Aparece apenas se a aba Mês estiver selecionada) */}
-        {filtro === 'mes' && (
-          <View style={styles.seletorMes}>
-            <TouchableOpacity onPress={() => mudarMes(-1)} style={styles.setaMes}>
-              <Ionicons name="chevron-back" size={24} color={temaAgencia.corPrimaria} />
-            </TouchableOpacity>
-            <Text style={styles.textoMesAtual}>{mesesDoAno[mesSelecionado]}</Text>
-            <TouchableOpacity onPress={() => mudarMes(1)} style={styles.setaMes}>
-              <Ionicons name="chevron-forward" size={24} color={temaAgencia.corPrimaria} />
-            </TouchableOpacity>
+      )}
+      {!dados ? <ActivityIndicator color={c.roxo} style={{ marginTop: 40 }} /> : dados.erro ? <Text accessibilityRole="alert" style={[t.p, { textAlign: 'center' }]}>Não foi possível carregar o financeiro. Verifique a internet.</Text> : (
+        <>
+          <View style={[s.caixa, CANTOS, { backgroundColor: c.escuro }]}>
+            <Text style={[s.caixaRotulo, { color: c.suaveSobreEscuro }]}>Ganhos no período</Text>
+            <Text style={[s.caixaValor, { color: c.sobreEscuro }]}>{moeda(dados.totalGanho)}</Text>
+            <Text style={[s.caixaRotulo, { color: c.suaveSobreEscuro }]}>{dados.totalCorridas} {dados.totalCorridas === 1 ? 'corrida finalizada' : 'corridas finalizadas'}</Text>
           </View>
-        )}
-
-        {carregando ? (
-          <ActivityIndicator size="large" color={temaAgencia.corPrimaria} style={{ marginTop: 50 }} />
-        ) : (
-          <>
-            {/* CARDS DE RESUMO */}
-            <View style={styles.containerResumo}>
-              <View style={[styles.cardResumoPrincipal, { borderLeftColor: temaAgencia.corPrimaria }]}>
-                <Text style={styles.tituloCard}>Total de Ganhos</Text>
-                <Text style={[styles.valorCardGanhos, { color: temaAgencia.corPrimaria }]}>R$ {dadosFinanceiros.totalGanho.toFixed(2)}</Text>
-              </View>
-
-              <View style={styles.cardResumoSecundario}>
-                <Ionicons name="stats-chart" size={24} color="#007bff" />
-                <View style={{ marginLeft: 10 }}>
-                  <Text style={styles.tituloCard}>Corridas</Text>
-                  <Text style={styles.valorCardSecundario}>{dadosFinanceiros.totalCorridas} finalizadas</Text>
+          <Text accessibilityRole="header" style={[t.h2, { marginTop: 8 }]}>Picos de faturamento</Text>
+          <Text style={t.pequeno}>Ganhos por horário em reais</Text>
+          {dados.horarios.length === 0 ? <Text style={[t.p, { textAlign: 'center', paddingVertical: 20 }]}>Sem corridas concluídas neste período.</Text> : (
+            <View style={s.barras}>
+              {dados.horarios.map(h => (
+                <View key={h.hora} style={s.barra} accessibilityLabel={`${h.hora}: ${moeda(h.valor)} em ${h.corridas} corridas`}>
+                  <Text style={[s.valorBarra, { color: c.tinta }]}>{Math.round(h.valor)}</Text>
+                  <View style={[s.coluna, { height: `${Math.max(6, (h.valor / maior) * 100)}%`, backgroundColor: h.valor === maior ? c.roxo : c.tinta }]} />
+                  <Text style={[s.horaBarra, { color: c.suave }]}>{h.hora}</Text>
                 </View>
-              </View>
+              ))}
             </View>
-
-            {/* GRÁFICO DE MELHORES HORÁRIOS */}
-            <View style={styles.cardGrafico}>
-              <View style={styles.cabecalhoGrafico}>
-                <Ionicons name="time" size={22} color={temaAgencia.corPrimaria} />
-                <Text style={styles.tituloGrafico}>Picos de Faturamento</Text>
-              </View>
-              
-              <Text style={styles.subtituloGrafico}>Seus melhores horários neste período</Text>
-
-              {dadosFinanceiros.melhoresHorarios.length > 0 ? (
-                <View style={styles.areaGrafico}>
-                  {dadosFinanceiros.melhoresHorarios.map((item, index) => {
-                    const alturaBarra = (item.valor / maiorValorGrafico) * 100; // Calcula a altura em %
-                    return (
-                      <View key={index} style={styles.colunaGrafico}>
-                        <Text style={styles.valorBarra}>R$ {item.valor.toFixed(0)}</Text>
-                        <View style={styles.barraFundo}>
-                          <View style={[styles.barraPreenchida, { height: `${alturaBarra}%`, backgroundColor: temaAgencia.corPrimaria }]} />
-                        </View>
-                        <Text style={styles.textoHoraBarra}>{item.hora}</Text>
-                        <Text style={styles.textoCorridasBarra}>{item.corridas} c.</Text>
-                      </View>
-                    );
-                  })}
-                </View>
-              ) : (
-                <Text style={styles.textoGraficoVazio}>Nenhuma corrida registrada neste período.</Text>
-              )}
-            </View>
-          </>
-        )}
-      </ScrollView>
-      </View>
-    </SafeAreaView>
+          )}
+        </>
+      )}
+    </TelaInterna>
   );
 }
 
-const styles = StyleSheet.create({
-  safeArea: { flex: 1 },
-  container: { flex: 1, backgroundColor: '#f5f6fa' },
-  cabecalho: { 
-    backgroundColor: '#28a745', 
-    flexDirection: 'row', 
-    alignItems: 'center', 
-    justifyContent: 'space-between', 
-    padding: 20, 
-    paddingTop: 15, // Ajuste para descer abaixo da barra de status do celular
-    elevation: 4 
-  },
-  botaoVoltar: { padding: 5 },
-  tituloCabecalho: { color: '#fff', fontSize: 18, fontWeight: 'bold' },
-  conteudo: { padding: 15, paddingBottom: 40 },
-  
-  // Abas
-  containerAbas: { 
-    flexDirection: 'row', 
-    backgroundColor: '#e9ecef', 
-    borderRadius: 8, 
-    padding: 4, 
-    marginBottom: 20 
-  },
-  aba: { 
-    flex: 1, 
-    paddingVertical: 10, 
-    alignItems: 'center', 
-    borderRadius: 6 
-  },
-  abaAtiva: { backgroundColor: '#ffffff', elevation: 2 },
-  textoAba: { fontSize: 14, fontWeight: 'bold', color: '#6c757d' },
-  textoAbaAtivo: { color: '#28a745' },
-
-  // Seletor de Mês
-  seletorMes: { 
-    flexDirection: 'row', 
-    alignItems: 'center', 
-    justifyContent: 'center', 
-    backgroundColor: '#fff', 
-    borderRadius: 8, 
-    padding: 10, 
-    marginBottom: 20,
-    elevation: 1
-  },
-  setaMes: { padding: 5 },
-  textoMesAtual: { fontSize: 16, fontWeight: 'bold', color: '#333', width: 100, textAlign: 'center' },
-
-  // Cards de Resumo
-  containerResumo: { gap: 15, marginBottom: 25 },
-  cardResumoPrincipal: { 
-    backgroundColor: '#fff', 
-    padding: 20, 
-    borderRadius: 12, 
-    alignItems: 'center',
-    borderLeftWidth: 5,
-    borderLeftColor: '#28a745',
-    elevation: 2
-  },
-  cardResumoSecundario: { 
-    backgroundColor: '#fff', 
-    padding: 15, 
-    borderRadius: 12, 
-    flexDirection: 'row',
-    alignItems: 'center',
-    elevation: 2
-  },
-  tituloCard: { fontSize: 12, color: '#6c757d', textTransform: 'uppercase', fontWeight: 'bold', marginBottom: 5 },
-  valorCardGanhos: { fontSize: 32, fontWeight: '900', color: '#28a745' },
-  valorCardSecundario: { fontSize: 16, fontWeight: 'bold', color: '#333' },
-
-  // Gráfico
-  cardGrafico: { backgroundColor: '#fff', padding: 20, borderRadius: 12, elevation: 2 },
-  cabecalhoGrafico: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 5 },
-  tituloGrafico: { fontSize: 16, fontWeight: 'bold', color: '#333' },
-  subtituloGrafico: { fontSize: 12, color: '#888', marginBottom: 20 },
-  areaGrafico: { flexDirection: 'row', justifyContent: 'space-around', alignItems: 'flex-end', height: 200, marginTop: 10 },
-  colunaGrafico: { alignItems: 'center', width: 50 },
-  valorBarra: { fontSize: 10, color: '#666', fontWeight: 'bold', marginBottom: 5 },
-  barraFundo: { width: 30, height: 120, backgroundColor: '#e9ecef', borderRadius: 5, justifyContent: 'flex-end', overflow: 'hidden' },
-  barraPreenchida: { width: '100%', backgroundColor: '#28a745', borderRadius: 5 },
-  textoHoraBarra: { fontSize: 12, fontWeight: 'bold', color: '#333', marginTop: 8 },
-  textoCorridasBarra: { fontSize: 10, color: '#888' },
-  textoGraficoVazio: { textAlign: 'center', color: '#888', fontStyle: 'italic', marginTop: 20 }
+const s = StyleSheet.create({
+  segmentos: { flexDirection: 'row', borderRadius: 10, padding: 4, gap: 3 },
+  segmento: { flex: 1, minHeight: 40, borderRadius: 7, alignItems: 'center', justifyContent: 'center' },
+  textoSegmento: { fontFamily: fontes.medio, fontSize: 15 },
+  mes: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 4 },
+  caixa: { padding: 20, gap: 6 },
+  caixaRotulo: { fontFamily: fontes.medio, fontSize: 14 },
+  caixaValor: { fontFamily: fontes.titulo, fontSize: 40, letterSpacing: -1 },
+  barras: { flexDirection: 'row', alignItems: 'flex-end', gap: 10, height: 210, marginTop: 8 },
+  barra: { flex: 1, height: '100%', alignItems: 'center', justifyContent: 'flex-end', gap: 6 },
+  coluna: { width: '100%', borderTopLeftRadius: 6, borderTopRightRadius: 6, maxHeight: 150 },
+  valorBarra: { fontFamily: fontes.negrito, fontSize: 13 },
+  horaBarra: { fontFamily: fontes.texto, fontSize: 12 },
 });

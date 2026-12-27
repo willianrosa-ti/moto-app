@@ -1,10 +1,11 @@
-import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
-import { AppState, DeviceEventEmitter, Modal, Platform, Pressable, StyleSheet, Text, Vibration, View } from 'react-native';
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { AppState, DeviceEventEmitter, Platform, Pressable, StyleSheet, Text, Vibration, View } from 'react-native';
 import { usePathname } from 'expo-router';
 import * as signalR from '@microsoft/signalr';
 import { Ionicons } from '@expo/vector-icons';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { API_BASE, motoristaFetch, obterTokenMotorista } from '../services/motoristaApi';
-import { RadioClient, type AlertaAvulso, type EstadoRadio } from '../services/radio/RadioClient';
+import { RadioClient, retornosValidos, type AlertaAvulso, type EstadoRadio, type RetornoRadio } from '../services/radio/RadioClient';
 import { radioMedia } from '../services/radio/media';
 import { criarHubNativo, radioNativoDisponivel } from '../services/radio/hubNativo';
 import IconeAlerta from './IconeAlerta';
@@ -12,43 +13,77 @@ import IconeRadio from './IconeRadio';
 import { volumeBipe } from '../services/volumeBipe';
 import AppOverlay from '../native/AppOverlay';
 import { Audio } from 'expo-av';
+import { Botao, Folha, fontes, useWr } from './wr';
 
-const vazio: EstadoRadio = { chamada: null, eu: null, conectado: false, preparando: false, erro: '' };
-const RadioContext = createContext({ chamar: (_perfil: string, _id: number) => {}, estado: vazio,
-  // Alerta avulso pelo chat (BIP BIP ALERTA); devolve a confirmação ou lança o motivo.
-  alertar: async (_perfil: string, _id: number): Promise<string> => '' });
+const vazio: EstadoRadio = { chamada: null, eu: null, conectado: false, preparando: false, erro: '', apertado: false, retornos: [] };
+type Radio = {
+  estado: EstadoRadio;
+  // Pedido de retorno em aberto deste motorista (nulo = nenhum). O pedido é só um registro: não abre o canal.
+  retorno: RetornoRadio | null;
+  // Pede que a agência chame. Não capta áudio, não pede o microfone e não ocupa o canal.
+  solicitarRetorno: () => Promise<void>;
+  cancelarRetorno: () => Promise<void>;
+  // Entre membros de uma conta só de comunicação. No MIL-LIN de moto-táxi o motorista nunca abre o rádio.
+  chamar: (perfil: string, id: number) => void;
+  alertar: (perfil: string, id: number) => Promise<string>;
+};
+const RadioContext = createContext<Radio>({ estado: vazio, retorno: null, solicitarRetorno: async () => {}, cancelarRetorno: async () => {}, chamar: () => {}, alertar: async () => '' });
 export const useRadio = () => useContext(RadioContext);
 
-// Duração do PRI RADIO: o microfone só abre depois do bipe, como num rádio comunicador.
-const DURACAO_BIPE_MS = 650;
 // Tempo máximo de cada fala (o servidor corta no mesmo tempo).
 const LIMITE_FALA_S = 30;
-function tocarBipeRadio() {
-  // Volume do bipe nas Configurações; mudo = não toca e o microfone abre na hora.
-  const volume = volumeBipe();
-  if (volume <= 0) return 0;
-  // No Android o bipe é nativo (usa o mesmo volume) e não toma o foco de áudio (tomar o foco encerraria o rádio).
-  if (Platform.OS === 'android') AppOverlay.tocarBipeRadio().catch(() => {});
-  else Audio.Sound.createAsync(require('../assets/sounds/pri-radio.mp3'), { shouldPlay: true, volume })
+const CHAVE_RETORNO = 'retornoRadio';
+function tocarSom(arquivo: number, volume = 1) {
+  Audio.Sound.createAsync(arquivo, { shouldPlay: true, volume })
     .then(({ sound }) => sound.setOnPlaybackStatusUpdate(s => { if (s.isLoaded && s.didJustFinish) sound.unloadAsync().catch(() => {}); }))
     .catch(() => {});
-  return DURACAO_BIPE_MS;
 }
-// Teste do volume nas Configurações.
+// PRI RADIO. A fala não espera o bipe: o microfone já guarda a voz desde o toque no botão.
+function tocarBipeRadio() {
+  // Volume do bipe nas Configurações; mudo = não toca.
+  const volume = volumeBipe();
+  if (volume <= 0) return;
+  // No Android o bipe é nativo (usa o mesmo volume) e não toma o foco de áudio (tomar o foco encerraria o rádio).
+  if (Platform.OS === 'android') AppOverlay.tocarBipeRadio().catch(() => {});
+  else tocarSom(require('../assets/sounds/pri-radio.mp3'), volume);
+}
+// Teste local do volume nas Configurações: toca só neste aparelho, sem abrir o rádio.
 export function tocarBipeTeste() { tocarBipeRadio(); }
 // BIP BIP ALERTA: no Android toca como alarme (inclusive com o motorista em outro app).
 function tocarAlertaRadio(chave: string) {
   if (Platform.OS === 'android') AppOverlay.tocarAlertaRadio(chave).catch(() => {});
-  else Audio.Sound.createAsync(require('../assets/sounds/bip-alerta.mp3'), { shouldPlay: true })
-    .then(({ sound }) => sound.setOnPlaybackStatusUpdate(s => { if (s.isLoaded && s.didJustFinish) sound.unloadAsync().catch(() => {}); }))
-    .catch(() => {});
+  else tocarSom(require('../assets/sounds/bip-alerta.mp3'));
 }
 const ALERTAS_PARA_CONECTAR = 3;
 
+// Botão de segurar para falar, com os segundos que restam da fala (a mesma hora em que o servidor corta).
+// O relógio fica aqui dentro: só o botão é redesenhado a cada passo.
+function BotaoFalar({ falaAte, falando, ocupado, apertar, soltar }: { falaAte?: string | null; falando: boolean; ocupado: boolean; apertar: () => void; soltar: () => void }) {
+  const { c } = useWr();
+  const [agora, setAgora] = useState(() => Date.now());
+  useEffect(() => {
+    if (!falaAte) return;
+    const relogio = setInterval(() => setAgora(Date.now()), 200);
+    return () => clearInterval(relogio);
+  }, [falaAte]);
+  const resta = falaAte ? Math.max(0, Math.min(LIMITE_FALA_S * 1000, Date.parse(falaAte) - agora)) : LIMITE_FALA_S * 1000;
+  return (
+    <View style={[s.anel, { borderColor: falando ? c.roxo : c.linha }]}>
+      <Pressable accessibilityRole="button" accessibilityLabel="Segure para falar" accessibilityState={{ disabled: ocupado }} disabled={ocupado}
+        onPressIn={apertar} onPressOut={soltar} onTouchCancel={soltar}
+        style={[s.falar, { backgroundColor: falando ? c.roxo : c.escuro }, ocupado && { opacity: 0.45 }]}>
+        <IconeRadio tamanho={52} cor="#fff" />
+        <Text accessibilityLabel={`${Math.ceil(resta / 1000)} segundos restantes`} style={s.tempo}>{Math.ceil(resta / 1000)} s</Text>
+      </Pressable>
+    </View>
+  );
+}
+
 export default function RadioProvider({ children }: { children: React.ReactNode }) {
+  const { c } = useWr();
   const ativo = usePathname().startsWith('/radar');
   const [estado, setEstado] = useState(vazio);
-  const [alertaRecebido, setAlertaRecebido] = useState<AlertaAvulso | null>(null);
+  const [alertaColega, setAlertaColega] = useState<AlertaAvulso | null>(null);
   const client = useRef<RadioClient | null>(null);
   useEffect(() => {
     if (!ativo) return;
@@ -56,111 +91,111 @@ export default function RadioProvider({ children }: { children: React.ReactNode 
     const hub = radioNativoDisponivel
       ? criarHubNativo(API_BASE, async () => (await obterTokenMotorista()) || '')
       : new signalR.HubConnectionBuilder().withUrl(`${API_BASE}/hub-radio`, { accessTokenFactory: async () => await obterTokenMotorista() || '' }).withAutomaticReconnect().build();
-    const c = new RadioClient({ hub, media: radioMedia, update: setEstado,
+    const c = new RadioClient({ hub, media: radioMedia,
+      update: novo => {
+        // Servidor antigo não guarda o pedido de retorno: ele fica neste aparelho para valer depois de reabrir o app.
+        if (c.retornoServidor === false) {
+          if (novo.retornos.length) AsyncStorage.setItem(CHAVE_RETORNO, JSON.stringify(novo.retornos)).catch(() => {});
+          else AsyncStorage.removeItem(CHAVE_RETORNO).catch(() => {});
+        }
+        setEstado(novo);
+      },
       config: async () => { const r = await motoristaFetch('/api/Radio/config'); if (!r.ok) throw new Error('Rádio indisponível.'); return r.json(); },
-      // Rádio sem "atender": com o app aberto conecta na hora. Fora do app, no Android quem conecta é o rádio nativo
-      // (agência, "rádio direto" ou 3º alerta); no navegador, a própria tela.
+      // Quando a agência chama, o rádio conecta sozinho para o motorista ouvir; o microfone só abre com o dedo no botão.
+      // Fora do app, no Android quem conecta é o rádio nativo; no navegador, a própria tela.
       autoAtender: chamada => AppState.currentState === 'active' || (!radioNativoDisponivel &&
         (chamada.origem.perfil === 'Agencia' || !!chamada.direto || (chamada.alertas || 0) >= ALERTAS_PARA_CONECTAR)),
       // O bipe de quem começa a falar, no Android, toca pelo rádio nativo.
-      bipe: tipo => tipo === 'ouvir' && radioNativoDisponivel ? 0 : tocarBipeRadio(),
+      bipe: tipo => { if (tipo !== 'ouvir' || !radioNativoDisponivel) tocarBipeRadio(); },
       aoAlertar: chamada => {
         tocarAlertaRadio(`${chamada.id}:${chamada.alertas}`);
         Vibration.vibrate([0, 300, 150, 300]);
       },
-      // Alerta pelo chat: toca o BIP BIP ALERTA (também com o app em segundo plano) e mostra quem chamou.
+      // Alerta: toca o BIP BIP ALERTA (também com o app em segundo plano). O da agência aparece sobre a tela em que o
+      // motorista estiver, com o texto que ela enviou; o de um colega (conta de comunicação) abre a conversa.
       aoAlertaAvulso: alerta => {
         tocarAlertaRadio(`avulso:${alerta.id}`);
         Vibration.vibrate([0, 300, 150, 300]);
-        if (AppState.currentState !== 'active' && !radioNativoDisponivel) AppOverlay.notifyMessage(`radio-avulso-${alerta.id}`, `Alerta · ${alerta.de.nome}`, 'Toque para abrir a conversa.').catch(() => {});
-        setAlertaRecebido(alerta);
+        if (AppState.currentState !== 'active' && !radioNativoDisponivel) AppOverlay.notifyMessage(`radio-avulso-${alerta.id}`, `Alerta · ${alerta.de.nome}`, 'Toque para abrir o app.').catch(() => {});
+        if (alerta.de.perfil === 'Agencia') DeviceEventEmitter.emit('alertaAgencia', alerta);
+        else setAlertaColega(alerta);
       },
       invite: chamada => {
         Vibration.vibrate([0, 180, 100, 180]);
         if (AppState.currentState !== 'active' && !radioNativoDisponivel) AppOverlay.notifyMessage(`radio-${chamada.id}`, `Rádio · ${chamada.origem.nome}`,
-          chamada.origem.perfil === 'Agencia' ? 'Rádio da agência ligado. Toque para responder.' : 'Rádio chamando. Toque para abrir e conectar.').catch(() => {});
+          chamada.origem.perfil === 'Agencia' ? 'Agência chamando. Toque para responder.' : 'Rádio chamando. Toque para abrir e conectar.').catch(() => {});
       },
     });
-    client.current = c; c.start();
+    client.current = c;
+    c.start().then(async () => {
+      // Dá tempo de o servidor dizer se guarda os pedidos; se não guarda, volta o pedido deste aparelho.
+      for (let i = 0; i < 40 && c.retornoServidor === null && !c.disposed; i++) await new Promise(resolve => setTimeout(resolve, 250));
+      if (c.retornoServidor !== false) return;
+      try { c.restaurarRetornos(JSON.parse(await AsyncStorage.getItem(CHAVE_RETORNO) || '[]')); } catch { /* pedido ilegível */ }
+    });
     const audioFocus = DeviceEventEmitter.addListener('RadioInterrompido', () => c.end('Rádio interrompido por outro áudio ou ligação.'));
     // Sair do app só solta o botão de falar: a voz continua saindo no celular.
-    const listener = AppState.addEventListener('change', s => {
+    const listener = AppState.addEventListener('change', estadoApp => {
       // Ao voltar: retoma a conversa que o rádio nativo atendeu e conecta a que estiver chamando.
-      if (s === 'active') { c.sincronizar(); c.atenderPendente(); } else c.release();
+      if (estadoApp === 'active') { c.sincronizar(); c.atenderPendente(); } else c.release();
     });
-    return () => { listener.remove(); audioFocus.remove(); client.current = null; c.dispose(); setEstado(vazio); setAlertaRecebido(null); };
+    return () => { listener.remove(); audioFocus.remove(); client.current = null; c.dispose(); setEstado(vazio); setAlertaColega(null); };
   }, [ativo]);
+
   const chamada = estado.chamada;
   const recebendo = chamada?.status === 'Tocando' && chamada.destino.chave === estado.eu?.chave;
   const outro = chamada?.origem.chave === estado.eu?.chave ? chamada?.destino : chamada?.origem;
-  const falando = chamada?.falante === estado.eu?.chave && !!chamada?.falante;
-  // Contagem regressiva da fala (de quem fala ou do outro), pela mesma hora que o rádio usa para cortar.
-  const [agora, setAgora] = useState(Date.now());
-  useEffect(() => {
-    if (!chamada?.falante || !chamada.falaAte) return;
-    setAgora(Date.now());
-    const relogio = setInterval(() => setAgora(Date.now()), 250);
-    return () => clearInterval(relogio);
-  }, [chamada?.falante, chamada?.falaAte]);
-  const segundosFala = chamada?.falante && chamada.falaAte
-    ? Math.max(0, Math.min(LIMITE_FALA_S, Math.ceil((Date.parse(chamada.falaAte) - agora) / 1000))) : null;
-  const alertas = chamada?.alertas || 0;
-  const podeAlertar = chamada?.status === 'Tocando' && !recebendo && chamada.origem.chave === estado.eu?.chave && chamada.destino.perfil === 'Motorista';
-  const texto = chamada?.status === 'Tocando' ? recebendo ? 'Conectando o rádio…' : podeAlertar ? (alertas >= ALERTAS_PARA_CONECTAR ? 'Alerta 3/3 enviado · conectando o rádio…' : 'Chamando… se o colega não estiver no app, envie o alerta') : 'Chamando… conectando o rádio' : chamada?.status === 'Ativa' ? falando ? 'Você está falando' : chamada.falante ? 'Recebendo áudio' : 'Canal livre' : 'Conectando áudio…';
-  const abrirConversa = (a: AlertaAvulso) => {
-    setAlertaRecebido(null);
-    // O chat (ChatMotorista) abre na conversa de quem mandou o alerta.
-    DeviceEventEmitter.emit('abrirConversa', { perfil: a.de.perfil, id: a.de.id });
-  };
-  return <RadioContext.Provider value={{ chamar: (perfil, id) => { client.current?.call(perfil, id); }, estado,
-    alertar: async (perfil, id) => { if (!client.current) throw new Error('Rádio indisponível.'); return client.current.alertarAvulso(perfil, id); } }}>
+  const minhaVez = chamada?.falante === estado.eu?.chave && !!chamada?.falante;
+  // "Transmitindo" já no toque com o canal livre, sem esperar o servidor: a voz está sendo guardada.
+  const falando = minhaVez || estado.apertado;
+  const ouvindo = !!chamada?.falante && !minhaVez;
+  const daAgencia = outro?.perfil === 'Agencia';
+  const situacao = !chamada ? (estado.preparando ? 'Abrindo o rádio…' : '') : chamada.status === 'Tocando' ? (recebendo ? 'Conectando o rádio…' : 'Chamando… conectando o rádio')
+    : chamada.status === 'Ativa' ? (falando ? 'Transmitindo…' : ouvindo ? 'Ouvindo…' : 'Segure para falar') : 'Conectando áudio…';
+  const meu = estado.eu ? retornosValidos(estado.retornos).find(r => r.motoristaId === estado.eu!.id) || null : null;
+  const valor = useMemo<Radio>(() => ({
+    estado, retorno: meu,
+    solicitarRetorno: async () => { if (!client.current) throw new Error('Rádio sem conexão. Aguarde a reconexão.'); await client.current.solicitarRetorno(); },
+    cancelarRetorno: async () => { await client.current?.cancelarRetorno(); },
+    chamar: (perfil, id) => { client.current?.call(perfil, id); },
+    alertar: async (perfil, id) => { if (!client.current) throw new Error('Rádio indisponível.'); return client.current.alertarAvulso(perfil, id); },
+    // O pedido muda de identidade a cada desenho; a hora em que foi feito é a referência estável.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), [estado, meu?.em]);
+
+  return <RadioContext.Provider value={valor}>
     {children}
-    <Modal transparent visible={ativo && !!alertaRecebido && !chamada} animationType="fade" onRequestClose={() => setAlertaRecebido(null)}>
-      <View style={s.backdrop}><View style={s.card} accessibilityViewIsModal>
-        <View style={[s.icon, { backgroundColor: '#fee2e2' }]}><IconeAlerta tamanho={30} /></View>
-        <Text style={s.eyebrow}>ALERTA</Text><Text style={s.name}>{alertaRecebido?.de.nome || 'Alerta'}</Text>
-        <Text style={s.status}>{alertaRecebido?.de.perfil === 'Agencia' ? 'A agência está chamando você.' : 'Seu colega está chamando você.'}</Text>
-        <Pressable accessibilityRole="button" onPress={() => alertaRecebido && abrirConversa(alertaRecebido)} style={s.alerta}>
-          <Ionicons name="chatbubbles" size={24} color="#fff" /><Text style={s.white}>Abrir conversa</Text>
-        </Pressable>
-        <Pressable style={s.end} onPress={() => setAlertaRecebido(null)}><Text style={[s.endText, { color: '#475569' }]}>Fechar</Text></Pressable>
-      </View></View>
-    </Modal>
-    <Modal transparent visible={ativo && (!!chamada || !!estado.erro || estado.preparando)} animationType="fade" onRequestClose={() => client.current?.end()}>
-      <View style={s.backdrop}><View style={s.card} accessibilityViewIsModal>
-        <View style={s.icon}><IconeRadio tamanho={32} cor="#065f46" /></View>
-        <Text style={s.eyebrow}>RÁDIO PRIVADO</Text><Text style={s.name}>{outro?.nome || 'Rádio'}</Text>
-        {!!chamada && <Text accessibilityLiveRegion="polite" style={s.status}>{texto}</Text>}
-        {estado.preparando && <Text style={s.status}>Abrindo o rádio…</Text>}
-        {!!estado.erro && <Text accessibilityRole="alert" style={s.error}>{estado.erro}</Text>}
-        {podeAlertar && alertas < ALERTAS_PARA_CONECTAR && <>
-          <Pressable accessibilityRole="button" accessibilityLabel={`Enviar alerta, ${alertas} de ${ALERTAS_PARA_CONECTAR}`} onPress={() => client.current?.alertar()} style={s.alerta}>
-            <IconeAlerta tamanho={24} cor="#fff" /><Text style={s.white}>Enviar alerta ({alertas}/{ALERTAS_PARA_CONECTAR})</Text>
-          </Pressable><Text style={s.hint}>No 3º alerta o rádio do colega liga sozinho e a sua voz sai no celular dele.</Text>
-        </>}
-        {chamada?.status === 'Ativa' && <>
-          <Pressable accessibilityRole="button" accessibilityLabel="Segure para falar no rádio" onPressIn={() => client.current?.press()} onPressOut={() => client.current?.release()} onTouchCancel={() => client.current?.release()} style={[s.talk, falando && s.talking]}>
-            <IconeRadio tamanho={38} cor="#fff" />
-            {segundosFala !== null && <View pointerEvents="none" style={s.tempoFala}>
-              <Text accessibilityLabel={`${segundosFala} segundos restantes`} style={[s.contagem, segundosFala <= 5 && s.contagemFim]}>{segundosFala} s</Text>
-            </View>}
-            <Text numberOfLines={1} style={s.white}>{falando ? 'Falando…' : 'Segure para falar'}</Text>
-          </Pressable><Text style={s.hint}>Espere o bipe para falar · solte para ouvir · até {LIMITE_FALA_S} s por fala</Text>
-        </>}
-        <Pressable style={s.end} onPress={() => client.current?.end()}><Text style={s.endText}>{chamada ? 'Encerrar rádio' : 'Fechar'}</Text></Pressable>
-      </View></View>
-    </Modal>
+    <Folha visivel={ativo && !!alertaColega && !chamada} titulo="Alerta" onFechar={() => setAlertaColega(null)}>
+      <View style={s.centro}>
+        <IconeAlerta tamanho={34} />
+        <Text style={[s.nome, { color: c.tinta }]}>{alertaColega?.de.nome || 'Alerta'}</Text>
+        <Text style={[s.linha, { color: c.suave }]}>Seu colega está chamando você.</Text>
+      </View>
+      <Botao tipo="escuro" titulo="Abrir conversa" icone="chatbubbles-outline" onPress={() => {
+        const a = alertaColega; setAlertaColega(null);
+        if (a) DeviceEventEmitter.emit('abrirConversa', { perfil: a.de.perfil, id: a.de.id });
+      }} />
+    </Folha>
+    <Folha visivel={ativo && (!!chamada || !!estado.erro || estado.preparando)} titulo={recebendo && daAgencia ? 'Agência chamando' : 'Rádio'} preso={!!chamada} onFechar={() => client.current?.end()}>
+      <View style={s.centro}>
+        <Text style={[s.nome, { color: c.tinta }]} numberOfLines={2}>{outro?.nome || 'Rádio'}</Text>
+        {!!chamada && <Text style={[s.linha, { color: c.suave }]}>{chamada.status === 'Ativa' ? 'Canal individual' : daAgencia ? 'Chamada individual da agência' : 'Rádio individual'}</Text>}
+        {chamada?.status === 'Ativa' && <BotaoFalar key={chamada.falante ? chamada.falaAte || 'fala' : 'livre'} falaAte={chamada.falante ? chamada.falaAte : null}
+          falando={falando} ocupado={ouvindo} apertar={() => client.current?.press()} soltar={() => client.current?.release()} />}
+        {!!situacao && <Text accessibilityLiveRegion="polite" style={[s.situacao, { color: falando ? c.roxo : c.tinta }]}>{situacao}</Text>}
+        {!!estado.erro && <Text accessibilityRole="alert" style={[s.linha, { color: c.vermelho, fontFamily: fontes.forte }]}>{estado.erro}</Text>}
+        {chamada?.status === 'Ativa' && !estado.erro && <Text style={[s.linha, { color: c.suave }]}>Solte para ouvir · até {LIMITE_FALA_S} s por fala</Text>}
+      </View>
+      <Botao titulo={chamada ? 'Encerrar' : 'Fechar'} esquerda={chamada ? <Ionicons name="close" size={20} color={c.tinta} /> : undefined} onPress={() => client.current?.end()} />
+    </Folha>
   </RadioContext.Provider>;
 }
 const s = StyleSheet.create({
-  backdrop: { flex: 1, backgroundColor: '#0f172aa6', justifyContent: 'center', padding: 28, alignItems: 'center' },
-  card: { width: '100%', maxWidth: 400, borderRadius: 28, backgroundColor: '#fff', padding: 28, alignItems: 'center', gap: 12 },
-  icon: { width: 70, height: 70, backgroundColor: '#d1fae5', borderRadius: 24, alignItems: 'center', justifyContent: 'center' },
-  eyebrow: { fontSize: 11, letterSpacing: 2, color: '#64748b', fontWeight: '700' }, name: { fontSize: 24, fontWeight: '700', color: '#0f172a', textAlign: 'center' },
-  status: { color: '#475569', textAlign: 'center' }, error: { color: '#b91c1c', textAlign: 'center' },
-  alerta: { backgroundColor: '#dc2626', padding: 18, borderRadius: 18, width: '100%', alignItems: 'center', gap: 6, marginTop: 8 },
-  talk: { backgroundColor: '#047857', padding: 26, borderRadius: 24, width: '100%', alignItems: 'center', gap: 10, marginTop: 12 }, talking: { backgroundColor: '#ea580c' },
-  white: { color: '#fff', fontWeight: '700', fontSize: 16 },
-  tempoFala: { position: 'absolute', top: 10, right: 10, minWidth: 48, height: 24, paddingHorizontal: 8, borderRadius: 12, backgroundColor: '#0003', alignItems: 'center', justifyContent: 'center' },
-  contagem: { color: '#fff', fontWeight: '800', fontSize: 12, lineHeight: 16, fontVariant: ['tabular-nums'] }, contagemFim: { color: '#fef08a' }, hint: { color: '#64748b', fontSize: 12, textAlign: 'center' }, end: { padding: 16 }, endText: { color: '#b91c1c', fontWeight: '600' },
+  centro: { alignItems: 'center', gap: 8, paddingVertical: 4 },
+  nome: { fontFamily: fontes.titulo, fontSize: 21, letterSpacing: -0.4, textAlign: 'center' },
+  linha: { fontFamily: fontes.texto, fontSize: 14, lineHeight: 20, textAlign: 'center' },
+  situacao: { fontFamily: fontes.forte, fontSize: 17, textAlign: 'center' },
+  anel: { width: 190, height: 190, borderRadius: 95, borderWidth: 4, alignItems: 'center', justifyContent: 'center', marginVertical: 12 },
+  falar: { width: 162, height: 162, borderRadius: 81, alignItems: 'center', justifyContent: 'center', gap: 6 },
+  tempo: { color: '#fff', fontFamily: fontes.negrito, fontSize: 20, fontVariant: ['tabular-nums'] },
 });

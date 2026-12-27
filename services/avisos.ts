@@ -5,8 +5,20 @@ export type AvisoMotorista = { id: number; texto: string; criadoEm: string; vist
 // A conexão em tempo real do chat repassa os avisos recebidos para quem estiver observando.
 const ouvintes = new Set<(aviso: AvisoMotorista) => void>();
 
+// O mesmo aviso pode chegar por mais de uma conexão (radar e conversas): cada um é entregue uma vez só.
+const entregues = new Set<number>();
 export function emitirAvisoRecebido(aviso: AvisoMotorista) {
+  if (!aviso || entregues.has(aviso.id)) return;
+  entregues.add(aviso.id);
+  if (entregues.size > 200) entregues.delete(entregues.values().next().value!);
   ouvintes.forEach(ouvinte => ouvinte(aviso));
+}
+
+// Os textos da agência (alertas e avisos) valem por 24 horas a partir do envio; depois disso somem do app.
+export const VALIDADE_AVISO_MS = 24 * 60 * 60 * 1000;
+export function avisoValido(aviso: Pick<AvisoMotorista, 'criadoEm'>, agora = Date.now()) {
+  const criado = Date.parse(/Z|[+-]\d\d:\d\d$/.test(aviso.criadoEm) ? aviso.criadoEm : `${aviso.criadoEm}Z`);
+  return Number.isFinite(criado) && agora - criado < VALIDADE_AVISO_MS;
 }
 
 export function observarAvisos(ouvinte: (aviso: AvisoMotorista) => void) {

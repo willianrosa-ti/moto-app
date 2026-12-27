@@ -40,12 +40,17 @@ test('canal ativo abre a saída de áudio uma vez; o microfone só ao apertar', 
   f.client.receive(chamada({ versao: 2 })); f.client.receive(chamada({ versao: 3 })); await espera(5);
   assert.equal(f.media.aberturas, 1); assert.deepEqual(f.media.modos, []); await f.client.dispose();
 });
-test('transmite só com a vez e depois do bipe; o último pedaço sai antes de liberar a vez', async () => {
-  const f = await cliente({ chamadaInicial: chamada(), bipe: () => 30 });
-  f.invoke = async (metodo, id, acao) => chamada({ falante: acao === 'PedirFala' ? a.chave : null, falaAte: acao === 'PedirFala' ? ate(20000) : null, versao: acao === 'PedirFala' ? 2 : 3 });
-  await f.client.press();
-  assert.deepEqual(f.media.modos, ['pronto']);
-  await espera(60); assert.deepEqual(f.media.modos, ['pronto', 'enviando']);
+test('transmite assim que o servidor dá a vez, sem esperar o bipe; o último pedaço sai antes de liberar a vez', async () => {
+  const bipes = [];
+  const f = await cliente({ chamadaInicial: chamada(), bipe: tipo => { bipes.push(tipo); } });
+  let conceder;
+  f.invoke = (metodo, id, acao) => acao === 'PedirFala' ? new Promise(resolve => { conceder = resolve; })
+    : Promise.resolve(chamada({ versao: 3 }));
+  const apertar = f.client.press(); await espera(5);
+  // Enquanto o servidor responde, o microfone já está aberto guardando a voz ("pronto").
+  assert.deepEqual(f.media.modos, ['pronto']); assert.deepEqual(bipes, ['falar']);
+  conceder(chamada({ falante: a.chave, falaAte: ate(20000), versao: 2 })); await apertar; await espera(5);
+  assert.deepEqual(f.media.modos, ['pronto', 'enviando']);
   f.media.aoPedaco({ fala: 1, codec: 'opus', dados: 'AAA' });
   f.media.ultimo = { fala: 1, codec: 'opus', dados: 'BBB' };
   await f.client.release();
@@ -53,6 +58,30 @@ test('transmite só com a vez e depois do bipe; o último pedaço sai antes de l
   assert.deepEqual(f.log, ['PedirFala', 'Voz', 'Voz', 'LiberarFala']);
   assert.deepEqual(f.envios, [['1', 1, 0, 'opus', 'AAA'], ['1', 1, 1, 'opus', 'BBB']]);
   await f.client.end(); f.media.aoPedaco({ fala: 1, codec: 'opus', dados: 'CCC' }); assert.equal(f.envios.length, 2);
+  await f.client.dispose();
+});
+test('botão fica "falando" no toque com o canal livre e volta ao soltar; com o outro falando, não', async () => {
+  const f = await cliente({ chamadaInicial: chamada() }); let conceder;
+  f.invoke = (metodo, id, acao) => acao === 'PedirFala' ? new Promise(resolve => { conceder = resolve; }) : Promise.resolve(chamada({ versao: 3 }));
+  const apertar = f.client.press();
+  assert.equal(f.client.state.apertado, true);
+  conceder(chamada({ falante: a.chave, falaAte: ate(20000), versao: 2 })); await apertar;
+  await f.client.release(); assert.equal(f.client.state.apertado, false);
+
+  const ocupado = await cliente({ chamadaInicial: chamada({ falante: b.chave, falaAte: ate(20000) }) });
+  ocupado.invoke = async () => { throw new Error('HubException: Aguarde a outra pessoa terminar de falar.'); };
+  const tentar = ocupado.client.press();
+  assert.equal(ocupado.client.state.apertado, false);
+  await tentar;
+  assert.equal(ocupado.client.state.apertado, false); assert.equal(ocupado.client.state.erro, 'Aguarde a outra pessoa terminar de falar.');
+  await f.client.dispose(); await ocupado.client.dispose();
+});
+test('canal livre mas o servidor recusa: o botão volta e o aviso aparece', async () => {
+  const f = await cliente({ chamadaInicial: chamada() });
+  f.invoke = async (metodo, id, acao) => { if (acao === 'PedirFala') throw new Error('HubException: Rádio ainda não está conectado.'); return chamada({ versao: 3 }); };
+  await f.client.press(); await espera(5);
+  assert.equal(f.client.state.apertado, false); assert.equal(f.client.held, false);
+  assert.ok(!f.media.modos.includes('enviando')); assert.equal(f.client.state.erro, 'Rádio ainda não está conectado.');
   await f.client.dispose();
 });
 test('soltar antes da resposta nunca transmite', async () => {
@@ -194,4 +223,67 @@ test('rádio: ao abrir, retoma a conversa que o rádio nativo atendeu com o app 
   await f.client.start(); await espera(5);
   assert.equal(f.client.state.chamada?.status, 'Ativa'); assert.equal(f.media.aberturas, 1);
   assert.ok(f.log.includes('Atual')); await f.client.dispose();
+});
+
+// ---- Pedido de retorno: o motorista pede, a agência chama ----
+const motorista = { perfil: 'Motorista', id: 2, agenciaId: 1, nome: 'Piloto', chave: 'Motorista:2' };
+const agencia = { perfil: 'Agencia', id: 1, agenciaId: 1, nome: 'Agência', chave: 'Agencia:1' };
+const pedido = (patch = {}) => ({ motoristaId: 2, agenciaId: 1, nome: 'Piloto', em: new Date().toISOString(), ...patch });
+test('retorno: solicitar só registra o pedido; não chama, não abre o microfone e não repete com vários toques', async () => {
+  const f = await cliente({ invoke: async metodo => metodo === 'SolicitarRetorno' ? pedido() : undefined });
+  f.client.state.eu = motorista;
+  const p = await f.client.solicitarRetorno(); await f.client.solicitarRetorno(); await f.client.solicitarRetorno();
+  assert.equal(p.motoristaId, 2); assert.deepEqual(f.log, ['SolicitarRetorno']);
+  assert.equal(f.client.state.retornos.length, 1); assert.equal(f.client.state.chamada, null);
+  assert.deepEqual(f.media.modos, []); assert.equal(f.media.aberturas, 0); assert.deepEqual(f.envios, []);
+  await f.client.cancelarRetorno();
+  assert.deepEqual(f.log, ['SolicitarRetorno', 'CancelarRetorno']); assert.deepEqual(f.client.state.retornos, []);
+  await f.client.dispose();
+});
+test('retorno: a fila da agência vem do servidor, por ordem de chegada, e dispensar tira o pedido', async () => {
+  const f = await cliente();
+  f.client.state.eu = agencia;
+  f.eventos.RadioRetornos([pedido({ motoristaId: 2 }), pedido({ motoristaId: 3, nome: 'Colega' })]);
+  assert.deepEqual(f.client.state.retornos.map(r => r.motoristaId), [2, 3]); assert.equal(f.client.retornoServidor, true);
+  // Com o servidor novo, o alerta de um app antigo não entra em dobro: quem manda a fila é o servidor.
+  f.eventos.RadioAlertaAvulso({ id: 'x', de: { ...motorista, id: 9, nome: 'Antigo' }, em: new Date().toISOString() });
+  assert.equal(f.client.state.retornos.length, 2);
+  await f.client.dispensarRetorno(2);
+  assert.deepEqual(f.log, ['DispensarRetorno']); assert.deepEqual(f.client.state.retornos.map(r => r.motoristaId), [3]);
+  await f.client.dispose();
+});
+test('retorno com o servidor antigo: o pedido vai como alerta para a agência e o painel monta a fila dos alertas', async () => {
+  const ausente = async metodo => { if (metodo === 'AlertaAvulso') return 'Alerta enviado para Agência.'; throw new Error("Failed to invoke '" + metodo + "' due to an error on the server. HubException: Method does not exist."); };
+  const app = await cliente({ invoke: ausente }); app.client.state.eu = motorista;
+  await app.client.solicitarRetorno(); await app.client.solicitarRetorno();
+  assert.deepEqual(app.log, ['SolicitarRetorno', 'AlertaAvulso']); assert.equal(app.client.state.retornos.length, 1);
+  assert.deepEqual(app.media.modos, []); assert.equal(app.client.state.chamada, null);
+  // A agência chama e o motorista conecta: o pedido dele sai sozinho.
+  app.client.receive(chamada({ origem: agencia, destino: motorista, origemAparelho: 'x', destinoAparelho: 'a', versao: 5 }));
+  assert.deepEqual(app.client.state.retornos, []);
+  await app.client.cancelarRetorno(); assert.ok(!app.log.includes('CancelarRetorno'));
+
+  const painel = await cliente({ invoke: ausente }); painel.client.state.eu = agencia;
+  await painel.client.sincronizar(); assert.equal(painel.client.retornoServidor, false);
+  const alerta = id => ({ id: 'a' + id, de: { ...motorista, id, nome: 'Piloto ' + id, chave: 'Motorista:' + id }, em: new Date().toISOString() });
+  painel.eventos.RadioAlertaAvulso(alerta(2)); painel.eventos.RadioAlertaAvulso(alerta(2)); painel.eventos.RadioAlertaAvulso(alerta(3));
+  assert.deepEqual(painel.client.state.retornos.map(r => r.motoristaId), [2, 3]);
+  await painel.client.dispensarRetorno(3);
+  assert.deepEqual(painel.client.state.retornos.map(r => r.motoristaId), [2]); assert.ok(!painel.log.includes('DispensarRetorno'));
+  // Chamou o motorista 2 e ele conectou: sai da fila.
+  painel.client.receive(chamada({ origem: agencia, destino: motorista, versao: 7 }));
+  assert.deepEqual(painel.client.state.retornos, []);
+  await app.client.dispose(); await painel.client.dispose();
+});
+test('retorno: agência não solicita, pedido vencido some e erro real do servidor aparece', async () => {
+  const { retornosValidos, VALIDADE_RETORNO_MS } = await modulo;
+  const velho = pedido({ motoristaId: 5, em: new Date(Date.now() - VALIDADE_RETORNO_MS - 1000).toISOString() });
+  assert.deepEqual(retornosValidos([pedido({ motoristaId: 4 }), velho]).map(r => r.motoristaId), [4]);
+  const f = await cliente({ invoke: async () => { throw new Error('HubException: Acesso ao rádio indisponível.'); } });
+  f.client.state.eu = agencia;
+  await assert.rejects(f.client.solicitarRetorno(), /Só o motorista/);
+  f.client.state.eu = motorista;
+  await assert.rejects(f.client.solicitarRetorno(), /Acesso ao rádio indisponível/);
+  assert.deepEqual(f.client.state.retornos, []); assert.ok(!f.log.includes('AlertaAvulso'));
+  await f.client.dispose();
 });

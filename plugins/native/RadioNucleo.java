@@ -57,6 +57,16 @@ public final class RadioNucleo {
     private boolean altoFalanteAnterior;
     private AudioFocusRequest foco;
     private ScheduledFuture<?> batimento;
+    // Diagnóstico (Configurações → "Rádio neste celular"): o último rádio recebido e o último feito por este aparelho.
+    // Diz se chamaram, se foi este aparelho que conectou (ou outro da mesma conta), quanta voz chegou e se ela tocou.
+    private static final String PREFS_DIAG = "millin_radio_diag";
+    private JSONObject diag;
+    private String ultimoDiag;
+    private String avisadoOutro;
+    private int pedacosRecebidos;
+    private int pedacosEnviados;
+    private volatile long conectadoEm;
+    private volatile int quedas;
     private final AudioManager.OnAudioFocusChangeListener ouvinteFoco = mudanca -> exec.execute(() -> perdeuFoco(mudanca));
 
     private RadioNucleo(Context contexto) {
@@ -120,15 +130,119 @@ public final class RadioNucleo {
         });
     }
 
-    private static boolean appNaFrente() {
-        return RideMonitorService.isAppInForeground();
+    // Pedaço de voz direto do microfone (RadioVozModule), sem passar pela tela. chave: o id da conversa (texto) ou do
+    // grupo (número). Vai pela mesma fila da conexão, na ordem em que foi gravado.
+    public void enviarVoz(String alvo, Object chave, int fala, int sequencia, String codec, String dados) {
+        exec.execute(() -> {
+            try {
+                if (!hub.conectado()) return;
+                hub.enviar(alvo, new JSONArray().put(chave).put(fala).put(sequencia).put(codec).put(dados));
+                pedacosEnviados++;
+            } catch (Exception ignorado) { }
+        });
+    }
+
+    // A tela do app está mesmo à vista (com a tela do celular apagada não está: quem cuida é este rádio nativo).
+    private boolean appNaFrente() {
+        if (!RideMonitorService.isAppInForeground()) return false;
+        try {
+            android.os.PowerManager energia = (android.os.PowerManager) contexto.getSystemService(Context.POWER_SERVICE);
+            return energia == null || energia.isInteractive();
+        } catch (Exception erro) {
+            return true;
+        }
+    }
+
+    // Quem sou eu ("Motorista:id") lido do token da sessão, sem consultar o servidor. Nulo: token sem a conta.
+    static String chaveDoToken(String token) {
+        try {
+            String payload = new String(Base64.decode(token.split("\\.")[1], Base64.URL_SAFE), "UTF-8");
+            JSONObject dados = new JSONObject(payload);
+            String id = dados.optString("nameid"), tipo = dados.optString("TipoUsuario");
+            return id.isEmpty() || tipo.isEmpty() ? null : tipo + ":" + id;
+        } catch (Exception erro) {
+            return null;
+        }
+    }
+
+    private void anotarInicio(String id, JSONObject e, boolean souOrigem) {
+        if (id.equals(ultimoDiag)) return;
+        try {
+            JSONObject outro = e.optJSONObject(souOrigem ? "destino" : "origem");
+            ultimoDiag = id;
+            pedacosRecebidos = 0;
+            pedacosEnviados = 0;
+            diag = new JSONObject().put("id", id).put("em", System.currentTimeMillis()).put("sentido", souOrigem ? "feito" : "recebido")
+                .put("nome", outro == null ? "" : outro.optString("nome")).put("naTela", appNaFrente());
+            guardarDiag();
+        } catch (Exception ignorado) { }
+    }
+
+    private void anotar(String id, String campo, Object valor) {
+        if (diag == null || !id.equals(diag.optString("id")) || valor.equals(diag.opt(campo))) return;
+        try { diag.put(campo, valor); guardarDiag(); } catch (Exception ignorado) { }
+    }
+
+    private void anotarAudio(String campo, boolean valor) {
+        if (diag == null) return;
+        try { diag.put(campo, valor); } catch (Exception ignorado) { }
+    }
+
+    private void fecharDiag() {
+        if (diag == null) return;
+        try {
+            diag.put("fim", System.currentTimeMillis()).put("pedacos", pedacosRecebidos).put("enviados", pedacosEnviados)
+                .put("tocou", player != null && player.tocou()).put("semSaida", player != null && player.semSaida());
+            guardarDiag();
+        } catch (Exception ignorado) { }
+        diag = null;
+    }
+
+    // As últimas conexões deste aparelho (ficam guardadas: valem depois de o Android fechar e reabrir o app). Uma conversa
+    // presa a uma delas é deste celular, com a conexão antiga, e não de outro aparelho da conta.
+    private void guardarConexao(String conexao) {
+        android.content.SharedPreferences guardado = contexto.getSharedPreferences(PREFS_DIAG, Context.MODE_PRIVATE);
+        String[] antigas = guardado.getString("conexoes", "").split(",");
+        StringBuilder lista = new StringBuilder(conexao);
+        for (int i = 0; i < antigas.length && i < 5; i++) if (!antigas[i].isEmpty()) lista.append(',').append(antigas[i]);
+        guardado.edit().putString("conexoes", lista.toString()).apply();
+    }
+
+    private boolean conexaoDesteAparelho(String conexao) {
+        String lista = contexto.getSharedPreferences(PREFS_DIAG, Context.MODE_PRIVATE).getString("conexoes", "");
+        return ("," + lista + ",").contains("," + conexao + ",");
+    }
+
+    private void guardarDiag() {
+        contexto.getSharedPreferences(PREFS_DIAG, Context.MODE_PRIVATE).edit().putString(diag.optString("sentido"), diag.toString()).apply();
+    }
+
+    // Conexão do rádio deste aparelho e os dois últimos rádios (JSON), para a tela de Configurações.
+    public String diagnostico() {
+        try {
+            android.content.SharedPreferences guardado = contexto.getSharedPreferences(PREFS_DIAG, Context.MODE_PRIVATE);
+            JSONObject d = new JSONObject().put("conectado", hub.connectionId() != null).put("conectadoEm", conectadoEm).put("quedas", quedas);
+            for (String sentido : new String[] { "recebido", "feito" }) {
+                String texto = guardado.getString(sentido, null);
+                if (texto != null) d.put(sentido, new JSONObject(texto));
+            }
+            return d.toString();
+        } catch (Exception erro) {
+            return "{}";
+        }
     }
 
     private void aoConectar(String connectionId) {
         if (batimento != null) batimento.cancel(false);
         batimento = exec.scheduleWithFixedDelay(() -> hub.invocar("Batimento", new JSONArray(), (r, e) -> { }), 15, 15, TimeUnit.SECONDS);
-        // Quem sou eu (chave "Motorista:id") e a conversa em andamento, se houver.
-        try {
+        conectadoEm = System.currentTimeMillis();
+        guardarConexao(connectionId);
+        // Quem sou eu (chave "Motorista:id"): vem do próprio token da sessão. Antes dependia de uma consulta ao servidor
+        // a cada reconexão; se ela falhasse, o rádio nativo ficava surdo (sem aviso, sem conectar e sem tocar a voz)
+        // até a conexão cair de novo. A consulta fica só para um token que não traga a conta.
+        String doToken = chaveDoToken(token);
+        if (doToken != null) euChave = doToken;
+        else try {
             Request pedido = new Request.Builder().url(apiBase + "/api/Radio/config").header("Authorization", "Bearer " + token).build();
             try (Response r = http.newCall(pedido).execute()) {
                 if (r.isSuccessful() && r.body() != null) euChave = new JSONObject(r.body().string()).getJSONObject("eu").optString("chave", null);
@@ -140,6 +254,8 @@ public final class RadioNucleo {
     }
 
     private void aoDesconectar() {
+        quedas++;
+        if (chamada != null) anotarAudio("caiu", true);
         if (batimento != null) { batimento.cancel(false); batimento = null; }
         // O servidor encerra a conversa da conexão que caiu.
         limparChamada();
@@ -153,6 +269,8 @@ public final class RadioNucleo {
             if ("RadioEstado".equals(alvo)) processarEstado(dado);
             else if ("RadioVoz".equals(alvo)) processarVoz(dado);
             else if ("RadioAlertaAvulso".equals(alvo)) alertaAvulso(dado);
+            else if ("GrupoVoz".equals(alvo)) processarVozGrupo(dado);
+            else if ("GrupoRadio".equals(alvo)) estadoGrupo(dado);
         }
         OuvinteTela t = tela;
         if (t != null) t.evento(alvo, argumentos.toString());
@@ -176,7 +294,21 @@ public final class RadioNucleo {
         String status = texto(e, "status");
         String meuAparelho = texto(e, souOrigem ? "origemAparelho" : "destinoAparelho");
         boolean minha = meuAparelho != null && meuAparelho.equals(hub.connectionId());
-        if ("Encerrada".equals(status) || (meuAparelho != null && !minha)) {
+        boolean encerrada = "Encerrada".equals(status);
+        if (!encerrada && (souDestino || minha)) anotarInicio(id, e, souOrigem);
+        if (encerrada || (meuAparelho != null && !minha)) {
+            // Chamaram esta conta e outro aparelho dela conectou: a voz vai só para lá.
+            if (!encerrada && souDestino && !conexaoDesteAparelho(meuAparelho)) {
+                anotar(id, "atendeu", "outro");
+                fecharDiag();
+                // Uma vez por chamada: sem este aviso, quem está com este celular não fica sabendo de nada.
+                if (!id.equals(avisadoOutro)) {
+                    avisadoOutro = id;
+                    String nome = texto(origem, "nome");
+                    DriverNotifications.show(contexto, "radio-outro", "Rádio · " + (nome == null ? "Contato" : nome),
+                        "Conectou em outro aparelho desta conta. Para receber aqui, saia da conta no outro aparelho.");
+                }
+            }
             if (mesma) limparChamada();
             return;
         }
@@ -204,6 +336,7 @@ public final class RadioNucleo {
         }
 
         if ("Ativa".equals(status) && minha) {
+            anotar(id, "atendeu", souDestino ? "este" : "sim");
             iniciarAudio();
             String falante = texto(e, "falante"), antes = anterior == null ? null : texto(anterior, "falante");
             if (falante != null && !falante.equals(euChave) && !falante.equals(antes)) RadioAlertas.bipe(contexto);
@@ -218,6 +351,7 @@ public final class RadioNucleo {
             byte[] dados = Base64.decode(v.optString("dados"), Base64.DEFAULT);
             iniciarAudio();
             player.tocar(v.optInt("fala"), v.optString("codec"), dados);
+            pedacosRecebidos++;
         } catch (Exception ignorado) { }
     }
 
@@ -226,11 +360,43 @@ public final class RadioNucleo {
         JSONObject de = alerta.optJSONObject("de");
         if (id == null) return;
         if (RadioAlertas.tocar(contexto, "avulso:" + id) && !appNaFrente()) {
-            DriverNotifications.show(contexto, "radio-avulso-" + id, "Alerta · " + (de == null ? "Agência" : de.optString("nome", "Agência")), "Toque para abrir a conversa.");
+            String nome = de == null ? "Agência" : de.optString("nome", "Agência");
+            if (alerta.isNull("grupoId")) DriverNotifications.show(contexto, "radio-avulso-" + id, "Alerta · " + nome, "Toque para abrir a conversa.");
+            else DriverNotifications.show(contexto, "grupoalerta-" + alerta.optInt("grupoId") + "-" + id, "Alerta · " + alerta.optString("grupoNome", "Grupo"),
+                nome + " mandou um alerta para o grupo.");
         }
     }
 
+    // Rádio do grupo ao vivo (o servidor só manda a voz para quem deixou "ao vivo" ligado). Com o rádio de uma
+    // conversa aberto, a fala do grupo fica só gravada no grupo.
+    private Integer grupoFalando;
+    private int grupoFala = -1;
+    private ScheduledFuture<?> fimGrupo;
+
+    private void processarVozGrupo(JSONObject v) {
+        if (chamada != null) return;
+        int grupo = v.optInt("grupoId"), fala = v.optInt("fala");
+        try {
+            byte[] dados = Base64.decode(v.optString("dados"), Base64.DEFAULT);
+            if (fimGrupo != null) { fimGrupo.cancel(false); fimGrupo = null; }
+            boolean nova = grupoFalando == null || grupoFalando != grupo || grupoFala != fala;
+            iniciarAudio();
+            if (nova) { grupoFalando = grupo; grupoFala = fala; RadioAlertas.bipe(contexto); }
+            // Números de fala do grupo separados dos da conversa (o tocador recomeça a cada fala nova).
+            player.tocar(1_000_000 + fala, v.optString("codec"), dados);
+        } catch (Exception ignorado) { }
+    }
+
+    private void estadoGrupo(JSONObject e) {
+        if (grupoFalando == null || e.optInt("grupoId") != grupoFalando || !e.isNull("falante")) return;
+        if (player != null) player.fimFala();
+        if (fimGrupo != null) fimGrupo.cancel(false);
+        // Deixa os últimos pedaços tocarem e devolve o áudio do celular.
+        fimGrupo = exec.schedule(() -> { fimGrupo = null; grupoFalando = null; grupoFala = -1; if (chamada == null) encerrarAudio(); }, 2500, TimeUnit.MILLISECONDS);
+    }
+
     private void limparChamada() {
+        fecharDiag();
         chamada = null;
         aceitando = false;
         encerrarAudio();
@@ -247,7 +413,7 @@ public final class RadioNucleo {
                 foco = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
                     .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
                     .setOnAudioFocusChangeListener(ouvinteFoco).build();
-                audio.requestAudioFocus(foco);
+                anotarAudio("foco", audio.requestAudioFocus(foco) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED);
             } else {
                 audio.requestAudioFocus(ouvinteFoco, AudioManager.STREAM_VOICE_CALL, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT);
             }
@@ -261,7 +427,7 @@ public final class RadioNucleo {
                     if (tipo == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || tipo == AudioDeviceInfo.TYPE_BLE_HEADSET || tipo == AudioDeviceInfo.TYPE_WIRED_HEADSET || tipo == AudioDeviceInfo.TYPE_USB_HEADSET) { escolha = aparelho; break; }
                     if (tipo == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) escolha = aparelho;
                 }
-                if (escolha != null) audio.setCommunicationDevice(escolha);
+                if (escolha != null) anotarAudio("saida", audio.setCommunicationDevice(escolha));
             } else {
                 audio.setSpeakerphoneOn(!audio.isWiredHeadsetOn() && !audio.isBluetoothScoOn());
             }

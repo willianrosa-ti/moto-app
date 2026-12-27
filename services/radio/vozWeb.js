@@ -3,6 +3,8 @@
 import { TAXA_OPUS, TAXA_PCMU, PEDACO_MS, juntarPacotes, separarPacotes, juntarBytes, paraBase64, deBase64, codificarMuLaw, decodificarMuLaw, reduzirTaxa, reamostrar } from './formatoVoz';
 
 const RESERVA_S = 0.25;
+// Antes da vez chegar (modo 'pronto'), guarda até 3 s de voz, que saem primeiro quando a vez chegar.
+const GUARDA_MS = 3000;
 const CONFIG_OPUS = { codec: 'opus', sampleRate: TAXA_OPUS, numberOfChannels: 1, bitrate: 16000 };
 // Entrega o som do microfone em quadros de 20 ms (a 48 kHz).
 const CAPTURA = `class RadioCaptura extends AudioWorkletProcessor {
@@ -19,6 +21,7 @@ export function criarRadioMediaWeb(reservarMicrofone) {
   let ctx = null, captura = null, sessao = false, liberar = null, opusSuportado = null;
   let stream = null, fonte = null, no = null, mudo = null, aoPedaco = null, abrindo = null;
   let enviando = false, fala = 0, encoder = null, codec = 'pcmu', pacotes = [], partes = [], ms = 0, ts = 0, reducao = null;
+  let guardando = false, guardados = [], msGuardados = 0;
   let decoder = null, falaTocando = null, cursor = 0, tsDec = 0, avisado = false;
   const fontes = new Set();
 
@@ -64,7 +67,7 @@ export function criarRadioMediaWeb(reservarMicrofone) {
       try {
         if (!sessao) throw new Error('Rádio encerrado.');
         const f = c.createMediaStreamSource(s);
-        const n = await criarNo(c, quadro => { if (enviando) codificar(quadro, c.sampleRate); });
+        const n = await criarNo(c, quadro => { if (enviando) codificar(quadro, c.sampleRate); else if (guardando) guardar(quadro, c.sampleRate); });
         // O nó só processa ligado a uma saída; o ganho zero evita ouvir a própria voz.
         const m = c.createGain(); m.gain.value = 0;
         f.connect(n); n.connect(m); m.connect(c.destination);
@@ -104,7 +107,15 @@ export function criarRadioMediaWeb(reservarMicrofone) {
       } catch { encoder = null; codec = 'pcmu'; }
     }
     enviando = true;
+    // A vez chegou: sai primeiro o que a pessoa disse enquanto esperava.
+    const antes = guardados; esquecerGuardados();
+    for (const [quadro, taxa] of antes) codificar(quadro, taxa);
   }
+  function guardar(quadro, taxa) {
+    guardados.push([quadro, taxa]); msGuardados += quadro.length * 1000 / taxa;
+    while (msGuardados > GUARDA_MS && guardados.length) { const [q, t] = guardados.shift(); msGuardados -= q.length * 1000 / t; }
+  }
+  function esquecerGuardados() { guardando = false; guardados = []; msGuardados = 0; }
   function codificar(quadro, taxa) {
     if (codec === 'opus' && encoder) {
       const dados = taxa === TAXA_OPUS ? quadro : reamostrar(quadro, taxa, TAXA_OPUS);
@@ -167,8 +178,10 @@ export function criarRadioMediaWeb(reservarMicrofone) {
     },
     async microfone(modo, cb) {
       aoPedaco = cb;
-      // 'parado' só encerra a fala; o microfone fecha no fim da conversa (clear).
-      if (modo === 'parado') return terminarFala();
+      // 'parado' só encerra a fala (e esquece o que foi guardado); o microfone fecha no fim da conversa (clear).
+      if (modo === 'parado') { esquecerGuardados(); return terminarFala(); }
+      // 'pronto': guarda a voz desde já, sem enviar.
+      if (modo === 'pronto') guardando = true;
       await abrirMicrofone();
       if (modo === 'enviando') { if (!enviando) await comecarFala(); return null; }
       return terminarFala();
@@ -189,7 +202,7 @@ export function criarRadioMediaWeb(reservarMicrofone) {
     },
     fimFala() { falaTocando = null; },
     clear() {
-      sessao = false; aoPedaco = null; enviando = false;
+      sessao = false; aoPedaco = null; enviando = false; esquecerGuardados();
       const e = encoder; encoder = null; try { e?.close(); } catch { /* já fechado */ }
       fecharMicrofone(); reiniciarDecoder(); falaTocando = null; cursor = 0;
       fontes.forEach(f => { try { f.stop(); } catch { /* já parou */ } }); fontes.clear();
