@@ -92,7 +92,12 @@ export default function Radar() {
   // Corridas que a agência deixou na fila deste motorista, para depois da atual.
   const [qtdFila, setQtdFila] = useState(0);
   const filaCarregadaRef = useRef(false);
-  const finalizandoRef = useRef(false);
+  // Chamadas já apresentadas neste aparelho. A contagem de 5 s aparece uma vez por corrida, no momento em que o
+  // motorista a vê: com o app aberto nesta tela. Chamada que chega com o app em segundo plano (ou em outra tela do
+  // app) espera por ele; antes, os 5 s corriam escondidos e a corrida já aparecia iniciada.
+  const apresentadasRef = useRef<Set<number>>(new Set());
+  const apresentadasProntasRef = useRef(false);
+  const telaFocadaRef = useRef(true);
   const [atualizacaoDisponivel, setAtualizacaoDisponivel] = useState(false);
   const [agencia, setAgencia] = useState('Agência');
   const [motorista, setMotorista] = useState({ nome: '', placa: '' });
@@ -116,6 +121,17 @@ export default function Radar() {
   const iniciarContagem = (segundos = SEGUNDOS_CHAMADA) => {
     const total = Math.max(1, segundos);
     setContagem({ ativa: true, segundos: total, terminaEm: Date.now() + total * 1000 });
+  };
+  const apresentarChamada = (ativa: any) => {
+    const id = Number(ativa?.id);
+    if (!apresentadasProntasRef.current || !Number.isFinite(id) || apresentadasRef.current.has(id)) return;
+    // Já com o passageiro embarcado não há chamada a apresentar; fora da tela, a apresentação espera o motorista voltar.
+    const embarcado = ativa.etapa === 'Destino';
+    if (!embarcado && (estadoAppRef.current !== 'active' || !telaFocadaRef.current)) return;
+    const ultimas = [...apresentadasRef.current, id].slice(-30);
+    apresentadasRef.current = new Set(ultimas);
+    AsyncStorage.setItem('corridasApresentadas', JSON.stringify(ultimas)).catch(() => {});
+    if (!embarcado) iniciarContagem(SEGUNDOS_CHAMADA);
   };
   const atualizarContagem = () => setContagem(atual => {
     if (!atual.ativa) return atual;
@@ -167,6 +183,13 @@ export default function Radar() {
     }).catch(() => {});
   }, []);
   useFocusEffect(useCallback(() => { carregarPreferenciasRadio(); }, [carregarPreferenciasRadio]));
+  useFocusEffect(useCallback(() => {
+    telaFocadaRef.current = true;
+    if (apresentadasProntasRef.current && corridaRef.current) apresentarChamada(corridaRef.current);
+    return () => { telaFocadaRef.current = false; };
+    // As funções usadas só leem referências: não precisam recriar o efeito.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []));
 
   const alternarOcupado = async (novo: boolean) => {
     setOcupado(novo); setSalvandoOcupado(true);
@@ -210,7 +233,7 @@ export default function Radar() {
   };
 
   // Corrida em andamento deste motorista (reabrir o app volta para a etapa em que ela está).
-  const verificarCorridaAtiva = async (opcoes: { contagem?: boolean; segundos?: number } = {}) => {
+  const verificarCorridaAtiva = async () => {
     try {
       const resposta = await motoristaFetch('/api/Corrida/ativa');
       if (resposta.status === 200) {
@@ -218,8 +241,8 @@ export default function Radar() {
         if (ativa) {
           setCorrida(ativa); corridaRef.current = ativa;
           setStatusOnline(true); statusOnlineRef.current = true;
-          // A contagem só apresenta a corrida antes do embarque; depois dele o app volta direto para o destino.
-          if (opcoes.contagem && ativa.etapa !== 'Destino') iniciarContagem(opcoes.segundos || SEGUNDOS_CHAMADA);
+          // Corrida que o motorista ainda não viu: contagem de 5 s antes de seguir para o embarque.
+          apresentarChamada(ativa);
           return true;
         }
       }
@@ -285,9 +308,15 @@ export default function Radar() {
 
   useEffect(() => {
     buscarGanhosDoDia();
-    const parametrosWeb = Platform.OS === 'web' ? new URLSearchParams((globalThis as any)?.window?.location?.search || '') : null;
-    // Aberto pelo aviso de corrida (Android) ou pela notificação da web: apresenta a chamada antes de seguir.
-    verificarCorridaAtiva({ contagem: Platform.OS === 'android' || parametrosWeb?.get('direcionada') === '1' });
+    // Corrida que o motorista ainda não viu (app aberto pelo aviso de corrida, por exemplo): apresenta a chamada antes de seguir.
+    (async () => {
+      try {
+        const guardadas = JSON.parse((await AsyncStorage.getItem('corridasApresentadas')) || '[]');
+        if (Array.isArray(guardadas)) guardadas.forEach(id => apresentadasRef.current.add(Number(id)));
+      } catch { /* sem registro: a corrida atual é apresentada de novo */ }
+      apresentadasProntasRef.current = true;
+      verificarCorridaAtiva();
+    })();
     buscarRespostasSuporte();
     verificarAtualizacaoApp();
     Audio.setAudioModeAsync({
@@ -331,8 +360,8 @@ export default function Radar() {
       AppOverlay.setRideMonitorForeground(estado === 'active').catch(() => {});
       if (estado !== 'active') return;
       atualizarContagem(); verificarAtualizacaoApp(); sincronizarJornada();
-      // Corrida que chegou com o app fechado: ao abrir, apresenta a chamada antes de seguir para o embarque.
-      verificarCorridaAtiva({ contagem: !corridaRef.current && Platform.OS === 'android' });
+      // Corrida que chegou com o app fora da tela: ao voltar, apresenta a chamada antes de seguir para o embarque.
+      verificarCorridaAtiva();
     });
     AppOverlay.setRideMonitorForeground(AppState.currentState === 'active').catch(() => {});
     return () => inscricao.remove();
@@ -423,8 +452,8 @@ export default function Radar() {
   };
 
   // A agência atribuiu uma corrida a este motorista: apresenta a chamada, toca a buzina e conta 5 s.
-  const prepararCorridaAtribuida = async (segundos = SEGUNDOS_CHAMADA) => {
-    if (!(await verificarCorridaAtiva({ contagem: true, segundos }))) return;
+  const prepararCorridaAtribuida = async () => {
+    if (!(await verificarCorridaAtiva())) return;
     await tocarBuzina();
     if (Platform.OS === 'android') AppOverlay.showOverlay('Corrida').catch(() => {});
   };
@@ -449,13 +478,8 @@ export default function Radar() {
     conexao.onreconnected(() => { verificarCorridaAtiva(); buscarRespostasSuporte(); });
     conexao.onclose(() => { if (!encerrada) tentativa = setTimeout(conectar, 5000); });
     conexao.on('EtapaCorridaAtualizada', () => { verificarCorridaAtiva(); });
-    conexao.on('CorridaAtribuida', (payload: any) => {
-      // Próxima da fila, ativada porque o motorista acabou de finalizar a anterior: segue direto para o embarque,
-      // sem a contagem (ela é só para a chamada que chega com o motorista livre).
-      if (finalizandoRef.current || filaConhecidaRef.current.has(Number(payload?.corridaId))) { consultarFila().catch(() => {}); return; }
-      const segundos = Number(payload?.iniciarEmSegundos || SEGUNDOS_CHAMADA);
-      prepararCorridaAtribuida(Number.isFinite(segundos) ? segundos : SEGUNDOS_CHAMADA);
-    });
+    // Chamada nova (motorista livre) ou a próxima da fila (acabou de finalizar a anterior): as duas têm a contagem.
+    conexao.on('CorridaAtribuida', () => { prepararCorridaAtribuida(); consultarFila().catch(() => {}); });
     conexao.on('CorridaDirecionadaAguardando', () => { consultarFila().catch(() => {}); });
     // Alertas e avisos da agência chegam por aqui e aparecem sobre qualquer tela (AvisoFlutuante).
     conexao.on('AvisoMotorista', emitirAvisoRecebido);
@@ -543,14 +567,12 @@ export default function Radar() {
     const atual = corridaRef.current;
     if (!atual || alterandoEtapa) return;
     setAlterandoEtapa(true);
-    finalizandoRef.current = true;
     try {
       const resposta = await motoristaFetch(`/api/Corrida/finalizar/${atual.id}`, { method: 'POST' });
       if (!resposta.ok) { avisar('Finalizar corrida', 'Não foi possível finalizar. Tente de novo.'); return; }
       const dados = await resposta.json().catch(() => ({}));
       if (dados.foraDoHorario) { setStatusOnline(false); statusOnlineRef.current = false; }
-      setContagem({ ativa: false, segundos: SEGUNDOS_CHAMADA, terminaEm: 0 });
-      // Havendo fila, a próxima corrida já começa (direto no embarque). Sem fila, o app volta para o início.
+      // Havendo fila, a próxima corrida entra na hora, com a contagem de 5 s. Sem fila, o app volta para o início.
       const emendou = !!dados?.proximaCorridaAtivada && await verificarCorridaAtiva();
       if (emendou) {
         const proxima = corridaRef.current;
@@ -563,14 +585,14 @@ export default function Radar() {
       // Os ganhos do dia vêm do servidor: a corrida entra uma única vez.
       buscarGanhosDoDia();
     } catch { avisar('Sem conexão', 'Verifique a internet e tente de novo.'); }
-    finally { setAlterandoEtapa(false); setTimeout(() => { finalizandoRef.current = false; }, 4000); }
+    finally { setAlterandoEtapa(false); }
   };
 
   const noDestino = corrida?.etapa === 'Destino';
   const pedirConfirmacao = () => {
     if (!corrida) return;
     setConfirmacao(noDestino
-      ? { titulo: 'Finalizar corrida?', texto: `${moeda(corrida.valor)} serão somados aos ganhos de hoje.${qtdFila > 0 ? ' A próxima corrida da fila começa em seguida.' : ''}`, rotulo: 'Finalizar', acao: finalizar }
+      ? { titulo: 'Finalizar corrida?', texto: `${moeda(corrida.valor)} serão somados aos ganhos de hoje.${qtdFila > 0 ? ' A próxima corrida da fila entra em seguida.' : ''}`, rotulo: 'Finalizar', acao: finalizar }
       : { titulo: 'Confirmar embarque?', texto: 'O passageiro já embarcou?', rotulo: 'Confirmar', acao: embarcar });
   };
 

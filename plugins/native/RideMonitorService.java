@@ -83,7 +83,7 @@ public class RideMonitorService extends Service {
     private long ultimaConsultaJornada = 0;
     private final Set<String> filaConhecida = new HashSet<>();
     // Corridas que já estiveram na fila deste motorista. Quando uma delas vira a corrida atual, é a próxima da fila:
-    // começa direto no embarque, sem a contagem de 5 segundos da chamada que chega com o motorista livre.
+    // o aviso diz isso (a contagem de 5 segundos é a mesma da chamada que chega com o motorista livre).
     private final Set<String> filaJaVista = new HashSet<>();
     private volatile String apiBase = API_BASE_PADRAO;
     private volatile Location ultimaLocalizacao;
@@ -307,7 +307,7 @@ public class RideMonitorService extends Service {
 
         boolean daFila = filaJaVista.remove(idCorrida);
         tocarAlertaCorrida();
-        if (daFila) notificarCorrida("Proxima corrida da fila", "Sua proxima corrida ja comecou. Toque para abrir.", true);
+        if (daFila) notificarCorrida("Proxima corrida da fila", "A proxima corrida ira iniciar em 5 segundos.", true);
         else notificarCorridaDirecionada();
 
         if (!appEmPrimeiroPlano) {
