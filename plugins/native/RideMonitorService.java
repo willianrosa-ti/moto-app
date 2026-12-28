@@ -810,7 +810,7 @@ public class RideMonitorService extends Service {
 
     private void notificarCorridaDirecionada(boolean emFila) {
         if (emFila) notificarCorrida("Nova corrida na fila", "Você tem outra corrida aguardando a conclusão da atual.", false);
-        else notificarCorrida("Corrida direcionada para voce", "A corrida ira iniciar em 5 segundos.", true);
+        else notificarCorrida("Nova chamada encaminhada", "A corrida começa em 5 segundos.", true);
     }
 
     // telaCheia: acende a tela e mostra o aviso por cima (corrida que começa agora); sem ela, só a notificação.

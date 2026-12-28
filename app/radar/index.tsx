@@ -19,6 +19,7 @@ import { avisarAgenciaComunicacao } from '../../services/agenciaComunicacao';
 import { emitirAvisoRecebido } from '../../services/avisos';
 import { usePlano } from '../../services/plano';
 import { linkNavegacao } from '../../services/navegacao';
+import { andarContagem, novaContagem, SEM_CHAMADA, type Contagem } from '../../services/chamada';
 import ChatColegas from '../../components/ChatColegas';
 import EvitaTeclado from '../../components/EvitaTeclado';
 import { useRadio } from '../../components/RadioProvider';
@@ -26,15 +27,13 @@ import PedidoDeRadio from '../../components/PedidoDeRadio';
 import RadarInicio from '../../components/RadarInicio';
 import FaixaRadioGeral from '../../components/FaixaRadioGeral';
 import IconeMoto from '../../components/IconeMoto';
+import ChamadaNova from '../../components/ChamadaNova';
+import AvisoFila from '../../components/AvisoFila';
 import { Botao, CANTOS, Folha, ItemMenu, Marca, fontes, moeda, texto, useWr } from '../../components/wr';
 
 const ficheiroBuzina = require('../../assets/sounds/buzina.mp3');
 const VERSAO_APP_MOTORISTA = Constants.expoConfig?.version || '1.0.6';
 const CHAVE_AVISO_GPS_BACKGROUND = 'avisoGpsBackgroundMotorista';
-// Contagem que apresenta a corrida já atribuída ao motorista; ao fim dela o app segue para buscar o passageiro.
-const SEGUNDOS_CHAMADA = 5;
-
-type Contagem = { ativa: boolean; segundos: number; terminaEm: number };
 type Confirmacao = { titulo: string; texto: string; rotulo: string; acao: () => void } | null;
 
 const solicitarPermissoesGpsMotorista = async (pedirSegundoPlano = false) => {
@@ -76,7 +75,7 @@ export default function Radar() {
   const [statusCarregado, setStatusCarregado] = useState(false);
   // Corrida atribuída a este motorista (sempre direcionada pela agência; não existe lista de corridas abertas).
   const [corrida, setCorrida] = useState<any>(null);
-  const [contagem, setContagem] = useState<Contagem>({ ativa: false, segundos: SEGUNDOS_CHAMADA, terminaEm: 0 });
+  const [contagem, setContagem] = useState<Contagem>(SEM_CHAMADA);
   // Recado rápido no rodapé (corrida finalizada, próxima da fila): some sozinho e não pede toque.
   const [recado, setRecado] = useState('');
   const recadoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -119,9 +118,11 @@ export default function Radar() {
   retornoRef.current = retorno;
   const avisar = useCallback((titulo: string, mensagem: string) => setAviso({ titulo, texto: mensagem }), []);
 
-  const iniciarContagem = (segundos = SEGUNDOS_CHAMADA) => {
-    const total = Math.max(1, segundos);
-    setContagem({ ativa: true, segundos: total, terminaEm: Date.now() + total * 1000 });
+  // A chamada toma a tela: fecha o que estiver aberto por cima e tira o balão do Android até a contagem acabar.
+  const iniciarContagem = () => {
+    setMenuAberto(false); setConfirmacao(null);
+    AppOverlay.hideOverlay().catch(() => {});
+    setContagem(novaContagem(Date.now()));
   };
   const apresentarChamada = (ativa: any) => {
     const id = Number(ativa?.id);
@@ -132,14 +133,9 @@ export default function Radar() {
     const ultimas = [...apresentadasRef.current, id].slice(-30);
     apresentadasRef.current = new Set(ultimas);
     AsyncStorage.setItem('corridasApresentadas', JSON.stringify(ultimas)).catch(() => {});
-    if (!embarcado) iniciarContagem(SEGUNDOS_CHAMADA);
+    if (!embarcado) iniciarContagem();
   };
-  const atualizarContagem = () => setContagem(atual => {
-    if (!atual.ativa) return atual;
-    const resta = Math.ceil((atual.terminaEm - Date.now()) / 1000);
-    if (resta <= 0) return { ativa: false, segundos: SEGUNDOS_CHAMADA, terminaEm: 0 };
-    return resta === atual.segundos ? atual : { ...atual, segundos: resta };
-  });
+  const atualizarContagem = () => setContagem(atual => andarContagem(atual, Date.now()));
 
   const verificarAtualizacaoApp = async () => {
     if (Platform.OS === 'web' || verificandoAtualizacaoRef.current) return;
@@ -454,16 +450,18 @@ export default function Radar() {
 
   // A agência atribuiu uma corrida a este motorista: apresenta a chamada, toca a buzina e conta 5 s.
   const prepararCorridaAtribuida = async () => {
-    if (!(await verificarCorridaAtiva())) return;
-    await tocarBuzina();
-    if (Platform.OS === 'android') AppOverlay.showOverlay('Corrida').catch(() => {});
+    if (await verificarCorridaAtiva()) await tocarBuzina();
   };
 
   useEffect(() => {
     if (!contagem.ativa) return;
     atualizarContagem();
-    const temporizador = setInterval(atualizarContagem, 250);
-    return () => clearInterval(temporizador);
+    const temporizador = setInterval(atualizarContagem, 100);
+    return () => {
+      clearInterval(temporizador);
+      // Corrida iniciada: o balão volta, para o motorista retornar ao app quando estiver no Waze ou no Maps.
+      if (Platform.OS === 'android' && corridaRef.current) AppOverlay.showOverlay('Corrida').catch(() => {});
+    };
   }, [contagem.ativa, contagem.terminaEm]);
 
   useEffect(() => {
@@ -490,9 +488,11 @@ export default function Radar() {
     });
     conexao.on('CorridaCancelada', (payload: any) => {
       const atual = corridaRef.current;
+      // Cancelaram uma que estava na fila: o aviso da fila muda na hora.
+      if (filaConhecidaRef.current.has(payload?.corridaId)) consultarFila().catch(() => {});
       if (!atual || atual.id !== payload?.corridaId) return;
       // Cancelada pela agência: a corrida sai da tela e não soma nos ganhos.
-      setCorrida(null); corridaRef.current = null; setContagem({ ativa: false, segundos: SEGUNDOS_CHAMADA, terminaEm: 0 });
+      setCorrida(null); corridaRef.current = null; setContagem(SEM_CHAMADA);
       avisar('Corrida cancelada', payload?.mensagem || 'Esta corrida foi cancelada pela agência.');
     });
     conexao.on('ContaMotoristaAtualizada', (payload: any) => {
@@ -575,10 +575,7 @@ export default function Radar() {
       if (dados.foraDoHorario) { setStatusOnline(false); statusOnlineRef.current = false; }
       // Havendo fila, a próxima corrida entra na hora, com a contagem de 5 s. Sem fila, o app volta para o início.
       const emendou = !!dados?.proximaCorridaAtivada && await verificarCorridaAtiva();
-      if (emendou) {
-        const proxima = corridaRef.current;
-        dizer(`Corrida finalizada. Próxima da fila: ${proxima?.passageiro || 'corrida por áudio'}.`);
-      } else {
+      if (!emendou) {
         setCorrida(null); corridaRef.current = null;
         dizer(`Corrida finalizada. ${moeda(Number(atual.valor) || 0)} somados aos ganhos de hoje.`);
       }
@@ -607,7 +604,7 @@ export default function Radar() {
 
   const online = statusOnline;
   const emChamada = online && !!corrida && contagem.ativa;
-  const emCorrida = online && !!corrida && !contagem.ativa;
+  const emCorrida = online && !!corrida;
   const avisos = qtdSuporte + (atualizacaoDisponivel ? 1 : 0);
   const alternarValor = () => setMostrarValor(atual => { AsyncStorage.setItem('mostrarGanhosMotorista', String(!atual)).catch(() => {}); return !atual; });
 
@@ -615,18 +612,15 @@ export default function Radar() {
     <View style={[s.bilhete, CANTOS, { backgroundColor: c.escuro }]}>
       <View style={s.entre}>
         <View style={s.linhaIcone}>
-          <Ionicons name={emChamada ? 'time-outline' : noDestino ? 'flag-outline' : 'navigate-outline'} size={18} color={c.suaveSobreEscuro} />
-          <Text style={[s.etapa, { color: c.suaveSobreEscuro }]}>{emChamada ? 'Chamada direcionada' : noDestino ? 'A caminho do destino' : 'Buscar passageiro'}</Text>
+          <Ionicons name={noDestino ? 'flag-outline' : 'navigate-outline'} size={18} color={c.suaveSobreEscuro} />
+          <Text style={[s.etapa, { color: c.suaveSobreEscuro }]}>{noDestino ? 'A caminho do destino' : 'Buscar passageiro'}</Text>
         </View>
-        {emChamada
-          ? <View accessibilityLabel={`A corrida começa em ${contagem.segundos} segundos`} style={s.relogio}><Text style={s.relogioTexto}>{contagem.segundos}s</Text></View>
-          : <IconeMoto tamanho={32} />}
+        <IconeMoto tamanho={32} />
       </View>
       <Text style={[s.valor, { color: c.sobreEscuro }]}>{moeda(corrida.valor)}</Text>
       <View style={s.linhaIcone}>
         <Ionicons name="person-outline" size={17} color={c.suaveSobreEscuro} />
         <Text style={[s.passageiro, { color: c.sobreEscuro }]} numberOfLines={1}>{corrida.passageiro || 'Passageiro não identificado'}</Text>
-        {qtdFila > 0 && <Text accessibilityLabel={qtdFila === 1 ? 'Mais uma corrida na fila' : `Mais ${qtdFila} corridas na fila`} style={s.fila}>+{qtdFila} na fila</Text>}
       </View>
     </View>
   );
@@ -689,9 +683,10 @@ export default function Radar() {
       ) : (
         <ScrollView contentContainerStyle={s.conteudo}>
           <WebPwaNotice corPrimaria={c.escuro} />
-          {(emChamada || emCorrida) ? (
+          {emCorrida ? (
             <View style={s.corrida}>
               {cartaoCorrida}
+              <AvisoFila quantas={qtdFila} texto={qtdFila === 1 ? 'Começa ao finalizar esta.' : 'A próxima começa ao finalizar esta.'} />
               {corrida.audioId ? (
                 // Corrida por áudio: as instruções estão na gravação da agência (não é o rádio) e podem ser ouvidas de novo.
                 <View style={s.audio}>
@@ -718,7 +713,7 @@ export default function Radar() {
                       </View>
                     </View>
                   </View>
-                  {emCorrida && !!endereco && (
+                  {!!endereco && (
                     <View style={s.navegacao}>
                       <Botao compacto titulo="Waze" icone="navigate-outline" rotulo={`Abrir ${noDestino ? 'o destino' : 'o embarque'} no Waze`} onPress={() => abrirNavegacao('waze')} estilo={s.metade} />
                       <Botao compacto titulo="Maps" icone="map-outline" rotulo={`Abrir ${noDestino ? 'o destino' : 'o embarque'} no Google Maps`} onPress={() => abrirNavegacao('maps')} estilo={s.metade} />
@@ -728,9 +723,7 @@ export default function Radar() {
               )}
               <View style={s.acoes}>
                 <PedidoDeRadio />
-                {emChamada
-                  ? <Botao tipo="escuro" titulo="Iniciar corrida agora" onPress={() => setContagem({ ativa: false, segundos: SEGUNDOS_CHAMADA, terminaEm: 0 })} />
-                  : <Botao tipo="escuro" titulo={alterandoEtapa ? 'Salvando…' : noDestino ? 'Finalizar corrida' : 'Passageiro embarcado'} icone={noDestino ? 'flag-outline' : 'checkmark'} desabilitado={alterandoEtapa} onPress={pedirConfirmacao} />}
+                <Botao tipo="escuro" titulo={alterandoEtapa ? 'Salvando…' : noDestino ? 'Finalizar corrida' : 'Passageiro embarcado'} icone={noDestino ? 'flag-outline' : 'checkmark'} desabilitado={alterandoEtapa} onPress={pedirConfirmacao} />
               </View>
             </View>
           ) : (
@@ -744,6 +737,7 @@ export default function Radar() {
                   {!online ? 'Localização pausada' : [agencia, motorista.placa].filter(Boolean).join(' • ')}
                 </Text>
               </View>
+              {statusCarregado && <AvisoFila quantas={qtdFila} texto={online ? 'Já vai começar.' : 'Fique online para começar.'} />}
               {statusCarregado && (online ? <PedidoDeRadio destaque /> : <Botao tipo="escuro" titulo="Ficar online" onPress={alternarStatus} estilo={s.largo} />)}
             </View>
           )}
@@ -776,7 +770,9 @@ export default function Radar() {
         <Text style={t.p}>{aviso?.texto}</Text>
         <Botao tipo="escuro" titulo="Entendi" onPress={() => setAviso(null)} />
       </Folha>
-      {!!recado && (
+      {/* Chamada nova: por cima de tudo, só o título e a contagem. A corrida já fica pronta atrás. */}
+      {emChamada && <ChamadaNova segundos={contagem.segundos} terminaEm={contagem.terminaEm} />}
+      {!!recado && !emChamada && (
         <View pointerEvents="none" style={s.recadoArea}>
           <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={s.recado}>{recado}</Text>
         </View>
@@ -805,9 +801,6 @@ const s = StyleSheet.create({
   corrida: { flex: 1, gap: 14 },
   bilhete: { paddingHorizontal: 22, paddingTop: 20, paddingBottom: 21, gap: 10 },
   etapa: { fontFamily: fontes.medio, fontSize: 16 },
-  relogio: { width: 58, height: 58, borderRadius: 29, borderWidth: 3, borderColor: '#ffffff', alignItems: 'center', justifyContent: 'center' },
-  fila: { marginLeft: 'auto', borderWidth: 1, borderColor: 'rgba(255,255,255,0.45)', borderRadius: 30, paddingHorizontal: 10, paddingVertical: 3, color: '#ffffff', fontFamily: fontes.forte, fontSize: 12, overflow: 'hidden' },
-  relogioTexto: { color: '#fff', fontFamily: fontes.negrito, fontSize: 18, fontVariant: ['tabular-nums'] },
   valor: { fontFamily: fontes.titulo, fontSize: 44, letterSpacing: -1, lineHeight: 48 },
   passageiro: { fontFamily: fontes.medio, fontSize: 17, flexShrink: 1 },
   audio: { paddingVertical: 10, paddingHorizontal: 2 },
