@@ -2,7 +2,7 @@
   "expo": {
     "name": "app-motorista",
     "slug": "app-motorista",
-    "version": "2.3.3",
+    "version": "2.3.4",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "appmotorista",
@@ -21,7 +21,7 @@
       "edgeToEdgeEnabled": true,
       "predictiveBackGestureEnabled": false,
       "package": "com.millin.motorista",
-      "versionCode": 30,
+      "versionCode": 31,
       "blockedPermissions": [
         "android.permission.CAMERA"
       ]

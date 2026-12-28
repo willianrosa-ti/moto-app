@@ -118,10 +118,9 @@ export default function Radar() {
   retornoRef.current = retorno;
   const avisar = useCallback((titulo: string, mensagem: string) => setAviso({ titulo, texto: mensagem }), []);
 
-  // A chamada toma a tela: fecha o que estiver aberto por cima e tira o balão do Android até a contagem acabar.
+  // A chamada toma a tela: fecha o que estiver aberto por cima.
   const iniciarContagem = () => {
     setMenuAberto(false); setConfirmacao(null);
-    AppOverlay.hideOverlay().catch(() => {});
     setContagem(novaContagem(Date.now()));
   };
   const apresentarChamada = (ativa: any) => {
@@ -455,10 +454,12 @@ export default function Radar() {
 
   useEffect(() => {
     if (!contagem.ativa) return;
+    AppOverlay.bloquearBalao(true).catch(() => {});
     atualizarContagem();
     const temporizador = setInterval(atualizarContagem, 100);
     return () => {
       clearInterval(temporizador);
+      AppOverlay.bloquearBalao(false).catch(() => {});
       // Corrida iniciada: o balão volta, para o motorista retornar ao app quando estiver no Waze ou no Maps.
       if (Platform.OS === 'android' && corridaRef.current) AppOverlay.showOverlay('Corrida').catch(() => {});
     };

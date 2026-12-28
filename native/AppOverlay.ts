@@ -35,6 +35,7 @@ type AppOverlayNativeModule = {
 
 const moduloNativo = NativeModules.AppOverlay as AppOverlayNativeModule | undefined;
 const mensagensNotificadas = new Set<string>();
+let balaoBloqueado = false;
 
 const AppOverlay = {
   async tocarAlertaRadio(chave: string) { return Platform.OS === 'android' && moduloNativo?.tocarAlertaRadio ? moduloNativo.tocarAlertaRadio(chave) : false; },
@@ -68,8 +69,14 @@ const AppOverlay = {
   },
 
   async showOverlay(label = 'MIL-LIN') {
-    if (Platform.OS !== 'android' || !moduloNativo) return;
+    if (Platform.OS !== 'android' || !moduloNativo || balaoBloqueado) return;
     await moduloNativo.showOverlay(label);
+  },
+
+  // Durante a contagem da chamada nada fica por cima da tela, nem o balão que volta quando o app é reaberto.
+  async bloquearBalao(bloquear: boolean) {
+    balaoBloqueado = bloquear;
+    if (bloquear) await this.hideOverlay();
   },
 
   async hideOverlay() {
