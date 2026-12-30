@@ -71,6 +71,8 @@ public class RideMonitorService extends Service {
     private LocationListener locationListener;
     private PowerManager.WakeLock wakeLock;
     private volatile String token;
+    // O servidor recusou o acesso (401): tenta renovar já; sem conseguir, o monitor para (a conta entrou em outro celular).
+    private volatile boolean acessoRecusado = false;
     private volatile boolean radarAtivo = true;
     private volatile boolean comunicacaoOnline = false;
     private long ultimoSinalComunicacao = 0;
@@ -836,6 +838,11 @@ public class RideMonitorService extends Service {
             .setFullScreenIntent(pendingIntent, telaCheia)
             .setVibrate(new long[] {0, 450, 250, 450});
 
+        // As notificações somem sozinhas da barra do celular 24 horas depois de chegar.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            builder.setTimeoutAfter(24L * 60 * 60 * 1000);
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             builder.setVisibility(Notification.VISIBILITY_PUBLIC);
         }
@@ -848,12 +855,18 @@ public class RideMonitorService extends Service {
 
     private boolean renovarTokenSeNecessario() throws Exception {
         if (token == null) return false;
-        try {
-            String payload = new String(android.util.Base64.decode(token.split("\\.")[1], android.util.Base64.URL_SAFE), StandardCharsets.UTF_8);
-            if (new JSONObject(payload).optLong("exp") * 1000 > System.currentTimeMillis() + 120000) return true;
-        } catch (Exception ignored) { }
+        if (!acessoRecusado) {
+            try {
+                String payload = new String(android.util.Base64.decode(token.split("\\.")[1], android.util.Base64.URL_SAFE), StandardCharsets.UTF_8);
+                if (new JSONObject(payload).optLong("exp") * 1000 > System.currentTimeMillis() + 120000) return true;
+            } catch (Exception ignored) { }
+        }
         String refresh = DriverSessionSecrets.read(this);
-        if (refresh.isEmpty()) return false;
+        if (refresh.isEmpty()) {
+            // Acesso recusado e sem como renovar: a sessão acabou neste aparelho.
+            if (acessoRecusado) pararMonitoramento();
+            return false;
+        }
         HttpURLConnection connection = (HttpURLConnection) new URL(apiBase + "/api/Autenticacao/renovar-motorista").openConnection();
         try {
             connection.setRequestMethod("POST"); connection.setConnectTimeout(10000); connection.setReadTimeout(10000);
@@ -864,6 +877,7 @@ public class RideMonitorService extends Service {
             if (status == 401 || status == 403) { pararMonitoramento(); return false; }
             if (status != 200) return false;
             token = new JSONObject(lerResposta(connection.getInputStream())).getString("token");
+            acessoRecusado = false;
             RadioNucleo.obter(this).atualizarToken(token);
             getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putString(PREF_TOKEN, token).apply();
             return true;
@@ -875,7 +889,9 @@ public class RideMonitorService extends Service {
         try {
             connection.setRequestProperty("Authorization", "Bearer " + token);
             connection.setConnectTimeout(10000); connection.setReadTimeout(10000);
-            if (connection.getResponseCode() != 200) return null;
+            int status = connection.getResponseCode();
+            if (status == 401) acessoRecusado = true;
+            if (status != 200) return null;
             return lerResposta(connection.getInputStream());
         } finally { connection.disconnect(); }
     }

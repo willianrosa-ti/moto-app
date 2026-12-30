@@ -5,7 +5,11 @@ import { Platform } from 'react-native';
 export const API_BASE = 'https://motoapp-bwadauh0dbcqbubb.centralus-01.azurewebsites.net';
 const REFRESH_KEY = 'refreshTokenMotorista';
 let renovacao: Promise<string | null> | null = null;
-let sessaoEncerrada: (() => void) | null = null;
+// Quem precisa saber que a sessão acabou neste aparelho (a navegação e, nas contas de comunicação, as conversas).
+const ouvintesDaSessao = new Set<() => void>();
+function avisarSessaoEncerrada() {
+  ouvintesDaSessao.forEach(ouvinte => { try { ouvinte(); } catch { /* um ouvinte com erro não impede os outros */ } });
+}
 let versaoSessao = 0;
 let escrita: Promise<unknown> = Promise.resolve();
 function serializarEscrita<T>(acao: () => Promise<T>): Promise<T> {
@@ -14,9 +18,25 @@ function serializarEscrita<T>(acao: () => Promise<T>): Promise<T> {
   return resultado;
 }
 
+// A conta fica aberta em um celular só. Quando ela entra em outro aparelho, o servidor encerra a sessão deste e
+// manda o motivo; a tela de entrar mostra o aviso uma vez.
+const AVISO_SAIDA_KEY = 'avisoSaidaMotorista';
+async function guardarAvisoDeSaida(resposta: Response) {
+  try {
+    const dados = await resposta.clone().json();
+    if (dados?.motivo === 'outro-aparelho' && dados.mensagem) await AsyncStorage.setItem(AVISO_SAIDA_KEY, String(dados.mensagem));
+  } catch { /* recusa sem motivo: saída comum */ }
+}
+
+export async function lerAvisoDeSaida(): Promise<string | null> {
+  const aviso = await AsyncStorage.getItem(AVISO_SAIDA_KEY);
+  if (aviso) await AsyncStorage.removeItem(AVISO_SAIDA_KEY);
+  return aviso;
+}
+
 export function observarSessaoEncerrada(callback: () => void) {
-  sessaoEncerrada = callback;
-  return () => { if (sessaoEncerrada === callback) sessaoEncerrada = null; };
+  ouvintesDaSessao.add(callback);
+  return () => { ouvintesDaSessao.delete(callback); };
 }
 
 export async function obterRefreshToken() {
@@ -60,13 +80,13 @@ export async function renovarSessao(): Promise<string | null> {
   renovacao = (async () => {
     const refreshToken = await obterRefreshToken();
     if (!refreshToken) {
-      if (versao === versaoSessao) { await limparSessao(); sessaoEncerrada?.(); } return null;
+      if (versao === versaoSessao) { await limparSessao(); avisarSessaoEncerrada(); } return null;
     }
     const resposta = await fetch(`${API_BASE}/api/Autenticacao/renovar-motorista`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refreshToken }),
     });
     if (resposta.status === 401 || resposta.status === 403) {
-      if (versao === versaoSessao) { await limparSessao(); sessaoEncerrada?.(); } return null;
+      if (versao === versaoSessao) { await guardarAvisoDeSaida(resposta); await limparSessao(); avisarSessaoEncerrada(); } return null;
     }
     if (!resposta.ok) throw new Error('Não foi possível renovar a sessão. Tente novamente quando houver conexão.');
     const dados = await resposta.json();
@@ -93,8 +113,10 @@ export async function motoristaFetch(input: string, init: RequestInit = {}): Pro
   };
   let resposta = await enviar();
   if (resposta.status === 401 && token) {
+    // Recusa com motivo (a conta entrou em outro celular): fica guardado para a tela de entrar, se a sessão cair.
+    await guardarAvisoDeSaida(resposta);
     token = await renovarSessao();
-    if (token) resposta = await enviar();
+    if (token) { await AsyncStorage.removeItem(AVISO_SAIDA_KEY); resposta = await enviar(); }
   }
   return resposta;
 }

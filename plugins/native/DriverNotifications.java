@@ -41,6 +41,8 @@ public final class DriverNotifications {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent pending = PendingIntent.getActivity(context, 8861, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder builder = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(context, CHANNEL) : new Notification.Builder(context);
+        // As notificações somem sozinhas da barra do celular 24 horas depois de chegar.
+        if (Build.VERSION.SDK_INT >= 26) builder.setTimeoutAfter(24L * 60 * 60 * 1000);
         Notification notification = builder.setSmallIcon(android.R.drawable.ic_dialog_email)
             .setContentTitle(title).setContentText(text).setStyle(new Notification.BigTextStyle().bigText(text))
             .setContentIntent(pending).setAutoCancel(true).setCategory(Notification.CATEGORY_MESSAGE)

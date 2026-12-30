@@ -1,5 +1,5 @@
 import { motoristaFetch } from '../../services/motoristaApi';
-import { avisoValido, buscarAvisos, observarAvisos, VALIDADE_AVISO_MS, type AvisoMotorista } from '../../services/avisos';
+import { avisoValido, buscarAvisos, observarAvisos, respostaValida, type AvisoMotorista } from '../../services/avisos';
 import React, { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Linking, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -20,11 +20,8 @@ const hora = (valor?: string | null, utc = false) => {
   const data = new Date(utc && !/Z|[+-]\d\d:\d\d$/.test(valor) ? `${valor}Z` : valor);
   return Number.isNaN(data.getTime()) ? '' : data.toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 };
-// A resposta da agência é um texto dela: some do app 24 horas depois de enviada.
-const respostaValida = (c: Chamado) => !!c.respostaAgencia && (!c.dataResposta || Date.now() - new Date(c.dataResposta).getTime() < VALIDADE_AVISO_MS);
-
-// Notificações e suporte: avisos da agência (últimas 24 horas) e os chamados de suporte do motorista. Responder a um
-// aviso ou escrever ao suporte abre um chamado para a própria agência; não existe conversa livre.
+// Notificações e suporte: avisos da agência e respostas do suporte. Tudo é apagado sozinho 24 horas depois de
+// chegar. Responder a um aviso ou escrever ao suporte abre um chamado para a própria agência; não existe conversa livre.
 export default function NotificacoesAgencia() {
   const { c } = useWr();
   const t = texto(c);
@@ -98,6 +95,8 @@ export default function NotificacoesAgencia() {
   };
 
   const validos = avisos.filter(a => avisoValido(a));
+  // Chamado com mais de 24 horas sai da lista, como os avisos.
+  const chamadosValidos = chamados.filter(item => respostaValida(item));
   return (
     <TelaInterna titulo="Notificações" acao={<Pressable accessibilityRole="button" accessibilityLabel="Atualizar" hitSlop={12} style={s.recarregar} onPress={() => { setCarregando(true); carregar(); }}><Ionicons name="refresh" size={22} color={c.tinta} /></Pressable>}>
       {!!confirmacao && <Text accessibilityLiveRegion="polite" style={[s.confirmacao, { backgroundColor: c.verdeClaro, color: c.verde }]}>{confirmacao}</Text>}
@@ -110,8 +109,8 @@ export default function NotificacoesAgencia() {
         </View>
       )}
 
+      <Text style={t.pequeno}>As notificações são apagadas automaticamente depois de 24 horas.</Text>
       <Text accessibilityRole="header" style={t.h2}>Avisos da agência</Text>
-      <Text style={t.pequeno}>Os textos da agência ficam disponíveis por 24 horas.</Text>
       {carregando && !validos.length ? <ActivityIndicator color={c.tinta} /> : validos.length === 0 ? <Text style={[t.p, s.vazio]}>Sem avisos nas últimas 24 horas.</Text> : validos.map(aviso => (
         <View key={aviso.id} style={[s.item, { borderBottomColor: c.linha }]}>
           <Text style={t.pequeno}>{hora(aviso.criadoEm, true)} • {aviso.nomeAgencia || agencia}</Text>
@@ -122,14 +121,12 @@ export default function NotificacoesAgencia() {
 
       <Text accessibilityRole="header" style={[t.h2, { marginTop: 10 }]}>Suporte</Text>
       <Botao titulo="Escrever ao suporte" icone="create-outline" onPress={() => { setEscrevendo({}); setMensagem(''); setErroEnvio(''); }} />
-      {chamados.map(item => (
+      {chamadosValidos.map(item => (
         <View key={item.id} style={[s.item, { borderBottomColor: c.linha }]}>
           <Text style={[s.textoAviso, { color: c.tinta, fontFamily: fontes.forte }]}>{item.descricao || item.tipoProblema}</Text>
           <Text style={t.pequeno}>{hora(item.dataEnvio)}</Text>
           {item.respostaAgencia
-            ? respostaValida(item)
-              ? <View style={[s.resposta, { borderLeftColor: c.tinta }]}><Text style={t.pequeno}>Resposta da agência{item.dataResposta ? ` • ${hora(item.dataResposta)}` : ''}</Text><Text style={[t.p, { color: c.tinta }]} selectable>{item.respostaAgencia}</Text></View>
-              : <Text style={t.pequeno}>Resposta expirada</Text>
+            ? <View style={[s.resposta, { borderLeftColor: c.tinta }]}><Text style={t.pequeno}>Resposta da agência{item.dataResposta ? ` • ${hora(item.dataResposta)}` : ''}</Text><Text style={[t.p, { color: c.tinta }]} selectable>{item.respostaAgencia}</Text></View>
             : <Text style={t.pequeno}>Enviado à agência</Text>}
         </View>
       ))}

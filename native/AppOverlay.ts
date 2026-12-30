@@ -20,6 +20,7 @@ type AppOverlayNativeModule = {
   requestPermission: () => Promise<PedidoPermissaoSobreposicao>;
   showOverlay: (label: string) => Promise<void>;
   hideOverlay: () => Promise<void>;
+  resetOverlay?: () => Promise<void>;
   playBuzina: () => Promise<void>;
   startRideMonitor: (token: string, apiBase: string, refreshToken: string, radarAtivo: boolean, comunicacaoOnline: boolean) => Promise<void>;
   notifyMessage: (id: string, title: string, text: string) => Promise<void>;
@@ -36,6 +37,8 @@ type AppOverlayNativeModule = {
 const moduloNativo = NativeModules.AppOverlay as AppOverlayNativeModule | undefined;
 const mensagensNotificadas = new Set<string>();
 let balaoBloqueado = false;
+// O app pediu o balão (a permissão foi dada). Quem decide a hora de desenhar é o Android: só com o app fora da tela.
+let balaoPedido = false;
 
 const AppOverlay = {
   async tocarAlertaRadio(chave: string) { return Platform.OS === 'android' && moduloNativo?.tocarAlertaRadio ? moduloNativo.tocarAlertaRadio(chave) : false; },
@@ -68,20 +71,32 @@ const AppOverlay = {
     return moduloNativo.requestPermission();
   },
 
+  // Balão de voltar ao app (bola preta com a moto branca): aparece só quando o motorista sai do app.
   async showOverlay(label = 'MIL-LIN') {
-    if (Platform.OS !== 'android' || !moduloNativo || balaoBloqueado) return;
+    if (Platform.OS !== 'android' || !moduloNativo) return;
+    balaoPedido = true;
+    if (balaoBloqueado) return;
     await moduloNativo.showOverlay(label);
   },
 
-  // Durante a contagem da chamada nada fica por cima da tela, nem o balão que volta quando o app é reaberto.
+  // Durante a contagem da chamada nada fica por cima da tela, nem o balão de voltar ao app.
   async bloquearBalao(bloquear: boolean) {
     balaoBloqueado = bloquear;
-    if (bloquear) await this.hideOverlay();
+    if (Platform.OS !== 'android' || !moduloNativo) return;
+    if (bloquear) await moduloNativo.hideOverlay();
+    else if (balaoPedido) await moduloNativo.showOverlay('MIL-LIN');
   },
 
   async hideOverlay() {
+    balaoPedido = false;
     if (Platform.OS !== 'android' || !moduloNativo) return;
     await moduloNativo.hideOverlay();
+  },
+
+  // O motorista ligou o app de novo: o balão fechado no "x" volta a aparecer e recomeça no lugar de origem.
+  async reiniciarBalao() {
+    if (Platform.OS !== 'android' || !moduloNativo?.resetOverlay) return;
+    await moduloNativo.resetOverlay();
   },
 
   async playBuzina() {

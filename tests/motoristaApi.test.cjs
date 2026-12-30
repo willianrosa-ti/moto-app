@@ -62,3 +62,36 @@ test('renovação atrasada não restaura uma sessão após logout', async () => 
   await api.limparSessao(); concluir(json(nova));
   assert.equal(await emAndamento, null); assert.equal(storage.size, 0); assert.equal(seguro.size, 0);
 });
+
+// A conta do motorista fica aberta em um celular só: entrar em outro aparelho encerra a sessão deste, com o motivo.
+const outroAparelho = () => new Response(JSON.stringify({ mensagem: 'Sua conta foi aberta em outro celular. Para usar neste aparelho, entre de novo.', motivo: 'outro-aparelho' }),
+  { status: 401, headers: { 'Content-Type': 'application/json' } });
+
+test('conta aberta em outro celular: o app sai e a tela de entrar mostra o motivo uma vez', async () => {
+  let encerrada = 0;
+  const { api, storage, seguro } = ambiente(async () => outroAparelho());
+  api.observarSessaoEncerrada(() => encerrada++);
+  await api.salvarSessao({ ...expirada, tokenExpiraEm: nova.tokenExpiraEm });
+  assert.equal((await api.motoristaFetch('/api/Motorista/jornada')).status, 401);
+  assert.equal(encerrada, 1); assert.equal(storage.has('tokenMotorista'), false); assert.equal(seguro.size, 0);
+  assert.match(await api.lerAvisoDeSaida(), /outro celular/);
+  assert.equal(await api.lerAvisoDeSaida(), null);
+});
+test('conta aberta em outro celular: sem "manter conectado" o motivo também é guardado', async () => {
+  let encerrada = 0;
+  const { api, storage } = ambiente(async () => outroAparelho());
+  api.observarSessaoEncerrada(() => encerrada++);
+  await api.salvarSessao({ token: 'antigo', tokenExpiraEm: nova.tokenExpiraEm });
+  assert.equal((await api.motoristaFetch('/api/Motorista/jornada')).status, 401);
+  assert.equal(encerrada, 1); assert.equal(storage.has('tokenMotorista'), false);
+  assert.match(await api.lerAvisoDeSaida(), /outro celular/);
+});
+test('recusa que se resolve renovando não deixa aviso para a tela de entrar', async () => {
+  const { api } = ambiente(async (url, init) => {
+    if (url.endsWith('/renovar-motorista')) return json(nova);
+    return init.headers.get('Authorization') === 'Bearer novo' ? json([]) : outroAparelho();
+  });
+  await api.salvarSessao({ ...expirada, tokenExpiraEm: nova.tokenExpiraEm });
+  assert.equal((await api.motoristaFetch('/api/Corrida/fila')).status, 200);
+  assert.equal(await api.lerAvisoDeSaida(), null);
+});

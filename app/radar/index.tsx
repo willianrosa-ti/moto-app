@@ -16,7 +16,7 @@ import type { AppStateStatus } from 'react-native';
 import { Alert, AppState, Linking, PermissionsAndroid, Platform, Pressable, ScrollView, Share, StatusBar, StyleSheet, Switch, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { avisarAgenciaComunicacao } from '../../services/agenciaComunicacao';
-import { emitirAvisoRecebido } from '../../services/avisos';
+import { emitirAvisoRecebido, respostaValida } from '../../services/avisos';
 import { usePlano } from '../../services/plano';
 import { linkNavegacao } from '../../services/navegacao';
 import { andarContagem, novaContagem, SEM_CHAMADA, type Contagem } from '../../services/chamada';
@@ -298,7 +298,8 @@ export default function Radar() {
       const resposta = await motoristaFetch('/api/Suporte/minhas-respostas');
       if (!resposta.ok) return;
       const lista = await resposta.json();
-      setQtdSuporte(Array.isArray(lista) ? lista.filter((item: any) => item.respostaAgencia && item.lidaPeloMotorista === false).length : 0);
+      // Resposta com mais de 24 horas já saiu das notificações: não conta mais na bolinha.
+      setQtdSuporte(Array.isArray(lista) ? lista.filter((item: any) => item.respostaAgencia && item.lidaPeloMotorista === false && respostaValida(item)).length : 0);
     } catch { /* confere de novo em 30 s */ }
   };
 
@@ -459,9 +460,8 @@ export default function Radar() {
     const temporizador = setInterval(atualizarContagem, 100);
     return () => {
       clearInterval(temporizador);
+      // Fim da contagem: o balão volta a valer, para o motorista retornar ao app quando estiver no Waze ou no Maps.
       AppOverlay.bloquearBalao(false).catch(() => {});
-      // Corrida iniciada: o balão volta, para o motorista retornar ao app quando estiver no Waze ou no Maps.
-      if (Platform.OS === 'android' && corridaRef.current) AppOverlay.showOverlay('Corrida').catch(() => {});
     };
   }, [contagem.ativa, contagem.terminaEm]);
 
@@ -496,6 +496,9 @@ export default function Radar() {
       setCorrida(null); corridaRef.current = null; setContagem(SEM_CHAMADA);
       avisar('Corrida cancelada', payload?.mensagem || 'Esta corrida foi cancelada pela agência.');
     });
+    // A conta entrou em outro celular: um pedido qualquer confirma (só o aparelho antigo é recusado) e, se for
+    // o caso, o app sai e a tela de entrar mostra o motivo.
+    conexao.on('SessaoEncerrada', () => { motoristaFetch('/api/Motorista/jornada').catch(() => {}); });
     conexao.on('ContaMotoristaAtualizada', (payload: any) => {
       buscarRespostasSuporte();
       if (payload?.suspenso === true) {
@@ -542,6 +545,8 @@ export default function Radar() {
       }
       setStatusOnline(novo); statusOnlineRef.current = novo; setCorrida(null); corridaRef.current = null;
       if (novo) {
+        // Ligou o app de novo: o balão de voltar ao app (fechado no "x" ou arrastado) recomeça no lugar de origem.
+        AppOverlay.reiniciarBalao().catch(() => {});
         await enviarSinalDeVida();
         await motoristaFetch('/api/Corrida/retomar-fila', { method: 'POST' });
         await verificarCorridaAtiva();

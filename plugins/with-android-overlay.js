@@ -110,6 +110,21 @@ function limparMainActivity(caminhoMainActivity) {
     conteudo = conteudo.replace(/\n\}\s*$/, `\n${bloco}}\n`);
   }
 
+  // Balão de voltar ao app: recomeça quando o app é aberto de novo e só aparece com o app fora da tela.
+  if (!conteudo.includes('AppOverlayModule.appAberto')) {
+    conteudo = conteudo
+      .replace(/(super\.onCreate\(null\)\n)/, '$1    // App aberto de novo: o balão de voltar ao app recomeça no lugar de origem.\n    com.millin.motorista.overlay.AppOverlayModule.appAberto()\n')
+      .replace(/(super\.onCreate\(null\);\n)/, '$1    com.millin.motorista.overlay.AppOverlayModule.appAberto();\n');
+  }
+
+  if (!conteudo.includes('AppOverlayModule.appNaTela')) {
+    const kotlin = caminhoMainActivity.endsWith('.kt');
+    const bloco = kotlin
+      ? '\n  // O balão de voltar ao app só aparece com o app fora da tela.\n  override fun onStart() {\n    super.onStart()\n    com.millin.motorista.overlay.AppOverlayModule.appNaTela(this, true)\n  }\n\n  override fun onStop() {\n    com.millin.motorista.overlay.AppOverlayModule.appNaTela(this, false)\n    super.onStop()\n  }\n'
+      : '\n  // O balão de voltar ao app só aparece com o app fora da tela.\n  @Override\n  protected void onStart() {\n    super.onStart();\n    com.millin.motorista.overlay.AppOverlayModule.appNaTela(this, true);\n  }\n\n  @Override\n  protected void onStop() {\n    com.millin.motorista.overlay.AppOverlayModule.appNaTela(this, false);\n    super.onStop();\n  }\n';
+    conteudo = conteudo.replace(/\n\}\s*$/, `\n${bloco}}\n`);
+  }
+
   conteudo = conteudo
     .replace(/\nimport com\.millin\.motorista\.overlay\.OverlayHelper\n/g, '\n')
     .replace(/\nimport com\.millin\.motorista\.overlay\.OverlayHelper;\n/g, '\n')
@@ -200,6 +215,16 @@ function copiarBuzina(projectRoot) {
   fs.copyFileSync(origem, destino);
 }
 
+// A moto branca do balão de voltar ao app (o mesmo desenho usado dentro do app).
+function copiarMotoFlutuante(projectRoot) {
+  const origem = path.join(projectRoot, 'assets', 'images', 'moto-branca.png');
+  const destino = path.join(projectRoot, 'android', 'app', 'src', 'main', 'res', 'drawable-nodpi', 'moto_flutuante.png');
+  if (!fs.existsSync(origem)) return;
+
+  fs.mkdirSync(path.dirname(destino), { recursive: true });
+  fs.copyFileSync(origem, destino);
+}
+
 function copiarBipeRadio(projectRoot) {
   // PRI RADIO (apertar para falar; em WAV para o volume ser aplicado no próprio som) e BIP BIP ALERTA.
   for (const [arquivo, recurso] of [['pri-radio.wav', 'pri_radio_pcm.wav'], ['bip-alerta.mp3', 'bip_alerta.mp3']]) {
@@ -253,7 +278,9 @@ import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.AssetFileDescriptor;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
 import android.media.AudioAttributes;
@@ -265,12 +292,14 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.util.DisplayMetrics;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.WindowManager;
-import android.widget.LinearLayout;
-import android.widget.TextView;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 
 import com.facebook.react.bridge.Arguments;
 import com.facebook.react.bridge.Promise;
@@ -293,6 +322,17 @@ public class AppOverlayModule extends ReactContextBaseJavaModule {
     private static int initialY;
     private static float initialTouchX;
     private static float initialTouchY;
+    // Balão de voltar ao app: bola preta com a moto branca e um "x". Só aparece com o app fora da tela.
+    // Fechado no "x", só volta depois que o motorista desliga e liga o app de novo (ou fecha e abre o app).
+    // Fica onde foi arrastado até lá; aí recomeça no lugar de origem.
+    private static final int SEM_LUGAR = Integer.MIN_VALUE;
+    private static Context contextoDoApp;
+    private static boolean balaoPedido;
+    private static boolean balaoFechado;
+    private static boolean telaVisivel;
+    private static boolean arrastando;
+    private static int balaoX = SEM_LUGAR;
+    private static int balaoY = SEM_LUGAR;
     private static final Set<MediaPlayer> buzinasAtivas = Collections.synchronizedSet(new HashSet<>());
 
     private final ReactApplicationContext reactContext;
@@ -313,6 +353,7 @@ public class AppOverlayModule extends ReactContextBaseJavaModule {
     public AppOverlayModule(ReactApplicationContext reactContext) {
         super(reactContext);
         this.reactContext = reactContext;
+        contextoDoApp = reactContext.getApplicationContext();
     }
 
     @Override
@@ -372,6 +413,7 @@ public class AppOverlayModule extends ReactContextBaseJavaModule {
         }
     }
 
+    // O app pede o balão (a permissão foi dada). Ele só é desenhado quando o app sai da tela.
     @ReactMethod
     public void showOverlay(String label, Promise promise) {
         if (!temPermissaoSobreposicao()) {
@@ -379,10 +421,10 @@ public class AppOverlayModule extends ReactContextBaseJavaModule {
             return;
         }
 
+        balaoPedido = true;
         UiThreadUtil.runOnUiThread(() -> {
             try {
-                esconderOverlay();
-                criarOverlay(label);
+                atualizarBalao();
                 promise.resolve(null);
             } catch (Exception erro) {
                 promise.reject("E_OVERLAY_SHOW", "Nao foi possivel mostrar a sobreposicao.", erro);
@@ -392,14 +434,22 @@ public class AppOverlayModule extends ReactContextBaseJavaModule {
 
     @ReactMethod
     public void hideOverlay(Promise promise) {
+        balaoPedido = false;
         UiThreadUtil.runOnUiThread(() -> {
             try {
-                esconderOverlay();
+                atualizarBalao();
                 promise.resolve(null);
             } catch (Exception erro) {
                 promise.reject("E_OVERLAY_HIDE", "Nao foi possivel esconder a sobreposicao.", erro);
             }
         });
+    }
+
+    // O motorista ligou o app de novo: o balão fechado no "x" volta a valer e recomeça no lugar de origem.
+    @ReactMethod
+    public void resetOverlay(Promise promise) {
+        reiniciarBalao();
+        promise.resolve(null);
     }
 
     // Alerta de rádio entre motoristas (BIP BIP ALERTA); cada alerta toca uma vez, mesmo se o monitor também o perceber.
@@ -630,97 +680,194 @@ public class AppOverlayModule extends ReactContextBaseJavaModule {
         reactContext.startActivity(intent);
     }
 
-    private void criarOverlay(String label) {
-        windowManager = (WindowManager) reactContext.getSystemService(Context.WINDOW_SERVICE);
+    // A tela do app apareceu (true) ou saiu (false): a MainActivity avisa em onStart e onStop.
+    public static void appNaTela(Context contexto, boolean naTela) {
+        if (contexto != null) contextoDoApp = contexto.getApplicationContext();
+        telaVisivel = naTela;
+        UiThreadUtil.runOnUiThread(AppOverlayModule::atualizarBalaoSemErro);
+    }
 
-        LinearLayout sobreposicao = new LinearLayout(reactContext);
-        sobreposicao.setOrientation(LinearLayout.HORIZONTAL);
-        sobreposicao.setGravity(Gravity.CENTER);
-        sobreposicao.setElevation(12);
+    // O app foi aberto de novo (tela criada do zero): vale como desligar e ligar.
+    public static void appAberto() {
+        reiniciarBalao();
+    }
 
+    // O balão deixa de estar fechado e volta ao lugar de origem.
+    public static void reiniciarBalao() {
+        balaoFechado = false;
+        balaoX = SEM_LUGAR;
+        balaoY = SEM_LUGAR;
+        UiThreadUtil.runOnUiThread(() -> {
+            esconderOverlay();
+            atualizarBalaoSemErro();
+        });
+    }
+
+    private static void atualizarBalaoSemErro() {
+        try {
+            atualizarBalao();
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static boolean podeSobrepor(Context contexto) {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(contexto);
+    }
+
+    // Uma regra só: o app pediu, o motorista não fechou, o app está fora da tela e a permissão foi dada.
+    private static void atualizarBalao() {
+        Context contexto = contextoDoApp;
+        boolean mostrar = balaoPedido && !balaoFechado && !telaVisivel && contexto != null && podeSobrepor(contexto);
+        if (!mostrar) {
+            esconderOverlay();
+        } else if (overlayView == null) {
+            criarOverlay(contexto);
+        }
+    }
+
+    private static void criarOverlay(Context contexto) {
+        windowManager = (WindowManager) contexto.getSystemService(Context.WINDOW_SERVICE);
+        final float densidade = contexto.getResources().getDisplayMetrics().density;
+        int lado = Math.round(64 * densidade);
+        int bola = Math.round(56 * densidade);
+        int areaDoX = Math.round(30 * densidade);
+
+        FrameLayout caixa = new FrameLayout(contexto);
+
+        // Bola preta com a moto branca: tocar volta ao app, arrastar muda o balão de lugar.
+        ImageView moto = new ImageView(contexto);
         GradientDrawable fundo = new GradientDrawable();
-        fundo.setColor(Color.parseColor("#111827"));
-        fundo.setCornerRadius(18);
-        sobreposicao.setBackground(fundo);
+        fundo.setShape(GradientDrawable.OVAL);
+        fundo.setColor(Color.parseColor("#0E0E10"));
+        fundo.setStroke(Math.max(2, Math.round(1.5f * densidade)), Color.WHITE);
+        moto.setBackground(fundo);
+        moto.setImageResource(R.drawable.moto_flutuante);
+        moto.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        int folga = Math.round(11 * densidade);
+        moto.setPadding(folga, folga, folga, folga);
+        moto.setContentDescription("Voltar para o MIL-LIN");
+        moto.setOnTouchListener(AppOverlayModule::moverOuAbrirApp);
+        caixa.addView(moto, new FrameLayout.LayoutParams(bola, bola, Gravity.BOTTOM | Gravity.START));
 
-        TextView titulo = new TextView(reactContext);
-        titulo.setText(label != null && label.length() <= 10 ? label : "MIL-LIN");
-        titulo.setTextColor(Color.WHITE);
-        titulo.setTextSize(13);
-        titulo.setGravity(Gravity.CENTER);
-        titulo.setTypeface(null, android.graphics.Typeface.BOLD);
-        titulo.setPadding(20, 12, 10, 12);
+        // "x" no canto de cima: fecha o balão.
+        View fechar = new View(contexto) {
+            private final Paint tinta = new Paint(Paint.ANTI_ALIAS_FLAG);
 
-        TextView fechar = new TextView(reactContext);
-        fechar.setText("x");
-        fechar.setTextColor(Color.WHITE);
-        fechar.setTextSize(16);
-        fechar.setGravity(Gravity.CENTER);
-        fechar.setTypeface(null, android.graphics.Typeface.BOLD);
-        fechar.setPadding(10, 8, 16, 8);
-        fechar.setOnClickListener((view) -> esconderOverlay());
-
-        titulo.setOnTouchListener(this::moverOuAbrirApp);
-        sobreposicao.addView(titulo);
-        sobreposicao.addView(fechar);
+            @Override
+            protected void onDraw(Canvas canvas) {
+                super.onDraw(canvas);
+                float raio = 12 * densidade;
+                float centroX = getWidth() - raio;
+                float centroY = raio;
+                tinta.setStyle(Paint.Style.FILL);
+                tinta.setColor(Color.WHITE);
+                canvas.drawCircle(centroX, centroY, raio, tinta);
+                tinta.setStyle(Paint.Style.STROKE);
+                tinta.setStrokeCap(Paint.Cap.ROUND);
+                tinta.setColor(Color.parseColor("#0E0E10"));
+                tinta.setStrokeWidth(1.5f * densidade);
+                canvas.drawCircle(centroX, centroY, raio - 0.75f * densidade, tinta);
+                tinta.setStrokeWidth(2f * densidade);
+                float braco = 4.2f * densidade;
+                canvas.drawLine(centroX - braco, centroY - braco, centroX + braco, centroY + braco, tinta);
+                canvas.drawLine(centroX + braco, centroY - braco, centroX - braco, centroY + braco, tinta);
+            }
+        };
+        fechar.setContentDescription("Fechar");
+        fechar.setOnClickListener((view) -> {
+            // Fechado pelo motorista: só volta depois de desligar e ligar o app de novo.
+            balaoFechado = true;
+            esconderOverlay();
+        });
+        caixa.addView(fechar, new FrameLayout.LayoutParams(areaDoX, areaDoX, Gravity.TOP | Gravity.END));
 
         int tipoJanela = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
             ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
             : WindowManager.LayoutParams.TYPE_PHONE;
 
         overlayParams = new WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            lado,
+            lado,
             tipoJanela,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         );
         overlayParams.gravity = Gravity.TOP | Gravity.START;
-        overlayParams.x = 24;
-        overlayParams.y = 180;
+        // Lugar de origem (canto de cima, à esquerda) ou onde o motorista deixou.
+        overlayParams.x = balaoX != SEM_LUGAR ? balaoX : Math.round(8 * densidade);
+        overlayParams.y = balaoY != SEM_LUGAR ? balaoY : Math.round(120 * densidade);
+        manterNaTela(contexto);
 
-        overlayView = sobreposicao;
+        overlayView = caixa;
         windowManager.addView(overlayView, overlayParams);
     }
 
-    private boolean moverOuAbrirApp(View view, MotionEvent event) {
-        switch (event.getAction()) {
+    private static void manterNaTela(Context contexto) {
+        DisplayMetrics tela = contexto.getResources().getDisplayMetrics();
+        int maximoX = Math.max(0, tela.widthPixels - overlayParams.width);
+        int maximoY = Math.max(0, tela.heightPixels - overlayParams.height);
+        overlayParams.x = Math.max(0, Math.min(overlayParams.x, maximoX));
+        overlayParams.y = Math.max(0, Math.min(overlayParams.y, maximoY));
+    }
+
+    private static boolean moverOuAbrirApp(View view, MotionEvent event) {
+        if (overlayParams == null || overlayView == null || windowManager == null) return false;
+
+        switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 initialX = overlayParams.x;
                 initialY = overlayParams.y;
                 initialTouchX = event.getRawX();
                 initialTouchY = event.getRawY();
+                arrastando = false;
                 return true;
-            case MotionEvent.ACTION_MOVE:
-                overlayParams.x = initialX + (int) (event.getRawX() - initialTouchX);
-                overlayParams.y = initialY + (int) (event.getRawY() - initialTouchY);
+            case MotionEvent.ACTION_MOVE: {
+                float deslocamentoX = event.getRawX() - initialTouchX;
+                float deslocamentoY = event.getRawY() - initialTouchY;
+                int folgaDoToque = ViewConfiguration.get(view.getContext()).getScaledTouchSlop();
+                if (!arrastando && Math.abs(deslocamentoX) < folgaDoToque && Math.abs(deslocamentoY) < folgaDoToque) return true;
+                arrastando = true;
+                overlayParams.x = initialX + (int) deslocamentoX;
+                overlayParams.y = initialY + (int) deslocamentoY;
+                manterNaTela(view.getContext());
                 windowManager.updateViewLayout(overlayView, overlayParams);
                 return true;
+            }
             case MotionEvent.ACTION_UP:
-                float deslocamentoX = Math.abs(event.getRawX() - initialTouchX);
-                float deslocamentoY = Math.abs(event.getRawY() - initialTouchY);
-                if (deslocamentoX < 10 && deslocamentoY < 10) {
-                    abrirApp();
+            case MotionEvent.ACTION_CANCEL:
+                if (arrastando) {
+                    // Fica onde o motorista deixou, até ele desligar e ligar o app de novo.
+                    balaoX = overlayParams.x;
+                    balaoY = overlayParams.y;
+                } else if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+                    abrirApp(view.getContext());
                 }
+                arrastando = false;
                 return true;
             default:
                 return false;
         }
     }
 
-    private void abrirApp() {
-        Intent intent = reactContext.getPackageManager().getLaunchIntentForPackage(reactContext.getPackageName());
+    private static void abrirApp(Context contexto) {
+        Intent intent = contexto.getPackageManager().getLaunchIntentForPackage(contexto.getPackageName());
         if (intent == null) return;
 
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
-        reactContext.startActivity(intent);
+        try {
+            contexto.startActivity(intent);
+        } catch (Exception ignored) {
+        }
     }
 
-    private void esconderOverlay() {
+    private static void esconderOverlay() {
         if (windowManager != null && overlayView != null) {
-            windowManager.removeView(overlayView);
-            overlayView = null;
+            try {
+                windowManager.removeView(overlayView);
+            } catch (Exception ignored) {
+            }
         }
+        overlayView = null;
     }
 }
 `);
@@ -754,6 +901,7 @@ module.exports = function withAndroidOverlay(config) {
 
     copiarBuzina(projectRoot);
     copiarBipeRadio(projectRoot);
+    copiarMotoFlutuante(projectRoot);
     criarModuloOverlay(projectRoot);
     copiarServicoMonitor(projectRoot);
     removerHelperAntigo(projectRoot);

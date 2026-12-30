@@ -1,4 +1,4 @@
-import { salvarSessao, obterTokenMotorista } from '../services/motoristaApi';
+import { salvarSessao, obterTokenMotorista, lerAvisoDeSaida } from '../services/motoristaApi';
 import { useState, useEffect, useRef } from 'react';
 import {
   StyleSheet,
@@ -35,6 +35,14 @@ export default function LoginMotorista() {
   const [processandoAcesso, setProcessandoAcesso] = useState(false);
   const placaRef = useRef<TextInput>(null);
   const senhaRef = useRef<TextInput>(null);
+  // Motivo da última saída quando o servidor encerrou a sessão (a conta entrou em outro celular).
+  const [avisoSaida, setAvisoSaida] = useState('');
+
+  useEffect(() => {
+    let ativo = true;
+    lerAvisoDeSaida().then(aviso => { if (ativo && aviso) setAvisoSaida(aviso); }).catch(() => {});
+    return () => { ativo = false; };
+  }, []);
 
   useEffect(() => {
     const verificarLoginSalvo = async () => {
@@ -176,6 +184,12 @@ export default function LoginMotorista() {
 
           <View style={styles.formulario}>
             <Text accessibilityRole="header" style={styles.titulo}>Área do motorista</Text>
+            {!!avisoSaida && (
+              <View accessibilityRole="alert" style={styles.avisoSaida}>
+                <Ionicons name="phone-portrait-outline" size={20} color="#b13732" />
+                <Text style={styles.textoAvisoSaida}>{avisoSaida}</Text>
+              </View>
+            )}
 
             <View style={styles.campo}>
               <Text style={styles.rotulo}>Telefone</Text>
@@ -270,6 +284,8 @@ const styles = StyleSheet.create({
   aberturaLinha: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', paddingVertical: 40 },
   formulario: { width: '100%', maxWidth: 410, alignSelf: 'center', paddingHorizontal: 26, paddingVertical: 30, gap: 20 },
   titulo: { fontFamily: fontes.titulo, fontSize: 30, lineHeight: 33, letterSpacing: -0.6, color: '#141416' },
+  avisoSaida: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, padding: 12, borderRadius: 10, borderWidth: 1, borderColor: '#b13732', backgroundColor: '#fbe9e7' },
+  textoAvisoSaida: { flex: 1, fontFamily: fontes.medio, fontSize: 14, lineHeight: 20, color: '#b13732' },
   campo: { gap: 7 },
   rotulo: { fontFamily: fontes.forte, fontSize: 14, color: '#141416' },
   entrada: { minHeight: 48, borderWidth: 1, borderColor: '#c4c4ca', borderRadius: 8, backgroundColor: '#ffffff', paddingHorizontal: 12, paddingVertical: 9,

@@ -21,6 +21,15 @@ export function avisoValido(aviso: Pick<AvisoMotorista, 'criadoEm'>, agora = Dat
   return Number.isFinite(criado) && agora - criado < VALIDADE_AVISO_MS;
 }
 
+// A resposta da agência a um chamado também some 24 horas depois de enviada (ou do chamado, se ela vier sem data).
+// As datas do suporte vêm no horário de Brasília, sem fuso: valem como o horário do celular.
+export function respostaValida(item: { dataResposta?: string | null; dataEnvio?: string | null }, agora = Date.now()) {
+  const base = item.dataResposta || item.dataEnvio;
+  if (!base) return true;
+  const quando = new Date(base).getTime();
+  return !Number.isFinite(quando) || agora - quando < VALIDADE_AVISO_MS;
+}
+
 export function observarAvisos(ouvinte: (aviso: AvisoMotorista) => void) {
   ouvintes.add(ouvinte);
   return () => { ouvintes.delete(ouvinte); };
